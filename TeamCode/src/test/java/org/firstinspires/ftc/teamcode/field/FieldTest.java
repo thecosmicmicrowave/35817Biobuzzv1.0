@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import com.pedropathing.math.Pose;
 
 import org.firstinspires.ftc.teamcode.util.MathUtil;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -14,10 +15,14 @@ public class FieldTest {
 
     private static final double EPS = 1e-9;
 
+    private double savedBOffset;
+
     @Before
     public void setUp() {
+        savedBOffset = Field.BLUE_CELL_B_X_OFFSET;
         Field.BLUE_CELL_A_X = 84.2;
         Field.BLUE_CELL_A_Y = 86.0;
+        Field.BLUE_CELL_B_X_OFFSET = 0;
         Field.SIDE_SWITCH_DEADBAND_IN = 2.0;
         Field.FRAME_MIN_X = 52.5;
         Field.FRAME_MAX_X = 91.5;
@@ -27,6 +32,20 @@ public class FieldTest {
 
     private static void assertHeading(double expected, double actual) {
         assertEquals(0.0, MathUtil.wrapRadians(expected - actual), EPS);
+    }
+
+    @After
+    public void tearDown() {
+        Field.BLUE_CELL_B_X_OFFSET = savedBOffset;
+    }
+
+    @Test
+    public void cellBXOffsetMovesBlueBAndMirrorsToRedB() {
+        Field.BLUE_CELL_B_X_OFFSET = -5;
+        assertEquals(84.2, Field.cellX(Alliance.BLUE, HiveCell.A), EPS);
+        assertEquals(79.2, Field.cellX(Alliance.BLUE, HiveCell.B), EPS);
+        assertEquals(59.8, Field.cellX(Alliance.RED, HiveCell.A), EPS);
+        assertEquals(64.8, Field.cellX(Alliance.RED, HiveCell.B), EPS);
     }
 
     @Test

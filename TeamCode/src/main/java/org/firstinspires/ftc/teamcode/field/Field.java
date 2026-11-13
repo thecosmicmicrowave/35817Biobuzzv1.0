@@ -14,8 +14,11 @@ public final class Field {
     public static final double SIZE_IN = 144;
 
     /** Blue cell A (the one that starts up). The only measured cell; the other three are derived. */
-    public static double BLUE_CELL_A_X = 84.2;
-    public static double BLUE_CELL_A_Y = 86.0;
+    public static double BLUE_CELL_A_X = 89;
+    /** Was 86: moved 2 in down, the robot over-aimed. */
+    public static double BLUE_CELL_A_Y = 84.0;
+    /** Cell B's x minus cell A's (blue; red mirrors it). 0 = both cells share x. */
+    public static double BLUE_CELL_B_X_OFFSET = -5.0;
 
     /** Teleop cell pick: the robot must cross the hive midline by this much to switch cells. */
     public static double SIDE_SWITCH_DEADBAND_IN = 2.0;
@@ -52,9 +55,10 @@ public final class Field {
     private Field() {
     }
 
-    /** Both cells of a hive share x. Red = 144 - blue. */
+    /** Cell B = cell A's x + BLUE_CELL_B_X_OFFSET. Red = 144 - blue. */
     public static double cellX(Alliance alliance, HiveCell cell) {
-        return alliance == Alliance.RED ? SIZE_IN - BLUE_CELL_A_X : BLUE_CELL_A_X;
+        double blueX = cell == HiveCell.A ? BLUE_CELL_A_X : BLUE_CELL_A_X + BLUE_CELL_B_X_OFFSET;
+        return alliance == Alliance.RED ? SIZE_IN - blueX : blueX;
     }
 
     /** Cell B = cell A mirrored across y = 72. Red = 144 - blue. */
