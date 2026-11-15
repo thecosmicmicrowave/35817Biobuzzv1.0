@@ -22,6 +22,7 @@ import org.firstinspires.ftc.teamcode.shooter.ShotTable;
 import org.firstinspires.ftc.teamcode.shooter.Turret;
 import org.firstinspires.ftc.teamcode.util.Battery;
 import org.firstinspires.ftc.teamcode.util.OdometryDebugLog;
+import org.firstinspires.ftc.teamcode.vision.HiveWatcher;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -61,6 +62,9 @@ public class Robot implements NextRobot {
     private final AutoHandoff handoff = new AutoHandoff();
     private long lastSolveNanos = 0;
     private OdometryDebugLog odoLog;
+    private static final String NO_CAMERA = "no camera opened (autos open it)";
+    /** The turret camera's hive judgement; a no-camera watcher until an auto opens the camera. */
+    private HiveWatcher hive = HiveWatcher.missing(NO_CAMERA);
 
     /**
      * The first INIT error of this OpMode, thrown by initCheck() once the constructor is done. NextFTC builds the
@@ -78,8 +82,13 @@ public class Robot implements NextRobot {
 
         @Override
         public void afterEnd() {
-            if (odoLog != null) {
-                odoLog.close();
+            try {
+                hive.close();
+            } finally {
+                hive = HiveWatcher.missing(NO_CAMERA);
+                if (odoLog != null) {
+                    odoLog.close();
+                }
             }
         }
     };
@@ -170,6 +179,17 @@ public class Robot implements NextRobot {
         handoff.clear();
     }
 
+    /** Which hive cell the camera sees up. Never null. */
+    public HiveWatcher hive() {
+        return hive;
+    }
+
+    /** Use this watcher from now on; the previous one is closed. */
+    public void useHive(HiveWatcher watcher) {
+        hive.close();
+        hive = watcher;
+    }
+
     /** reset() from an OpMode constructor: skipped after an earlier INIT error, and its own error kept for initCheck(). */
     public void resetInInit() {
         if (initError != null) {
@@ -197,6 +217,7 @@ public class Robot implements NextRobot {
         follower.update();
         handoff.record(follower.pose());
         battery.update();
+        hive.update();
         solveShot();
         if (odoLog != null) {
             odoLog.log(this, "ACTIVE");

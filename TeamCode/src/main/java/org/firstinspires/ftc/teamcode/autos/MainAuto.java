@@ -8,6 +8,7 @@ import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.MathUtil;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
+import org.firstinspires.ftc.teamcode.vision.HiveCamera;
 
 import dev.nextftc.robot.opmode.BulkReadHook;
 import dev.nextftc.robot.opmode.NextOpMode;
@@ -29,6 +30,7 @@ public abstract class MainAuto extends NextOpMode {
         robot.beginAuto(hardwareMap, alliance, startPose);
         robot.resetInInit();
         robot.flywheel.arm();
+        robot.useHive(HiveCamera.open(hardwareMap, alliance));
     }
 
     /** Auto routine. */
@@ -48,6 +50,7 @@ public abstract class MainAuto extends NextOpMode {
     public void disabledPeriodic() {
         robot.pickCellBySide();
         robot.aimInInit();
+        robot.hive().update();
         pushTelemetry();
     }
 
@@ -63,6 +66,8 @@ public abstract class MainAuto extends NextOpMode {
         }
         Pose pose = robot.pose();
         tele.add("alliance / cell", alliance + " / " + robot.cell());
+        String hiveProblem = robot.hive().problem();
+        tele.add("hive", robot.hive().state() + (hiveProblem.isEmpty() ? "" : "   (" + hiveProblem + ")"));
         tele.add("pose", String.format("%.1f, %.1f, %.1f deg",
                 pose.x(), pose.y(), MathUtil.wrapDegrees(Math.toDegrees(pose.heading()))));
         org.firstinspires.ftc.teamcode.pedro.SharedOctoQuadLocalizer localizer = robot.localizer();
