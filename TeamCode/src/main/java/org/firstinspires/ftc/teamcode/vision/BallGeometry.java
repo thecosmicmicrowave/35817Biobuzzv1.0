@@ -1,0 +1,60 @@
+package org.firstinspires.ftc.teamcode.vision;
+
+import com.bylazar.configurables.annotations.Configurable;
+import com.pedropathing.math.Pose;
+
+/**
+ * Limelight detection angles to a ball centre on the field. The ray from the lens is (1, -tan tx, tan ty) in the
+ * camera frame (x forward, y left, z up; Limelight tx is + right, ty + up), pitched down CAM_PITCH_DOWN_DEG, and
+ * stops where it reaches the ball-centre height BALL_RADIUS_IN above the floor. Camera numbers are from the CAD.
+ */
+@Configurable
+public final class BallGeometry {
+
+    /** Lens ahead of the robot centre, inches. */
+    public static double CAM_FORWARD_IN = 5.57;
+    /** Lens left of the robot centre, inches. */
+    public static double CAM_LEFT_IN = 0;
+    /** Lens above the floor, inches. */
+    public static double CAM_HEIGHT_IN = 7.97;
+    /** Lens tilt below horizontal, degrees. */
+    public static double CAM_PITCH_DOWN_DEG = 11.0;
+    /** Pollen radius (CAD), inches. */
+    public static double BALL_RADIUS_IN = 2.06;
+    /** Balls farther than this from the lens (on the floor) are ignored: small angle errors grow with range. */
+    public static double MAX_RANGE_IN = 72;
+
+    /** The ray must point at least this far below level, as the sine of the angle (about 1 deg). */
+    private static final double MIN_DOWN = Math.sin(Math.toRadians(1));
+
+    private BallGeometry() {
+    }
+
+    /** The ball centre on the field, or null when the ray does not come down to the ball in range. */
+    public static FloorBall toField(double txDeg, double tyDeg, Pose robot) {
+        if (!Double.isFinite(txDeg) || !Double.isFinite(tyDeg)) {
+            return null;
+        }
+        double pitch = Math.toRadians(CAM_PITCH_DOWN_DEG);
+        double tanX = Math.tan(Math.toRadians(txDeg));
+        double tanY = Math.tan(Math.toRadians(tyDeg));
+        double dx = Math.cos(pitch) + tanY * Math.sin(pitch);
+        double dy = -tanX;
+        double dz = -Math.sin(pitch) + tanY * Math.cos(pitch);
+        double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (-dz / length <= MIN_DOWN) {
+            return null;
+        }
+        double scale = (CAM_HEIGHT_IN - BALL_RADIUS_IN) / -dz;
+        double forward = scale * dx;
+        double left = scale * dy;
+        if (Math.hypot(forward, left) > MAX_RANGE_IN) {
+            return null;
+        }
+        double bx = CAM_FORWARD_IN + forward;
+        double by = CAM_LEFT_IN + left;
+        double c = Math.cos(robot.heading());
+        double s = Math.sin(robot.heading());
+        return new FloorBall(robot.x() + bx * c - by * s, robot.y() + bx * s + by * c);
+    }
+}

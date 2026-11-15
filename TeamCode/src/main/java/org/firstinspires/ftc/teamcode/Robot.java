@@ -22,6 +22,7 @@ import org.firstinspires.ftc.teamcode.shooter.ShotTable;
 import org.firstinspires.ftc.teamcode.shooter.Turret;
 import org.firstinspires.ftc.teamcode.util.Battery;
 import org.firstinspires.ftc.teamcode.util.OdometryDebugLog;
+import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.HiveWatcher;
 
 import java.util.Arrays;
@@ -65,6 +66,9 @@ public class Robot implements NextRobot {
     private static final String NO_CAMERA = "no camera opened (autos open it)";
     /** The turret camera's hive judgement; a no-camera watcher until an auto opens the camera. */
     private HiveWatcher hive = HiveWatcher.missing(NO_CAMERA);
+    private static final String NO_LIMELIGHT = "no Limelight opened (autos open it)";
+    /** Floor pollen finder; a no-camera finder until an auto opens the Limelight. */
+    private BallFinder balls = BallFinder.missing(NO_LIMELIGHT);
 
     /**
      * The first INIT error of this OpMode, thrown by initCheck() once the constructor is done. NextFTC builds the
@@ -86,8 +90,13 @@ public class Robot implements NextRobot {
                 hive.close();
             } finally {
                 hive = HiveWatcher.missing(NO_CAMERA);
-                if (odoLog != null) {
-                    odoLog.close();
+                try {
+                    balls.close();
+                } finally {
+                    balls = BallFinder.missing(NO_LIMELIGHT);
+                    if (odoLog != null) {
+                        odoLog.close();
+                    }
                 }
             }
         }
@@ -188,6 +197,17 @@ public class Robot implements NextRobot {
     public void useHive(HiveWatcher watcher) {
         hive.close();
         hive = watcher;
+    }
+
+    /** Sees pollen on the floor. Never null. */
+    public BallFinder balls() {
+        return balls;
+    }
+
+    /** Use this finder from now on; the previous one is closed. */
+    public void useBalls(BallFinder finder) {
+        balls.close();
+        balls = finder != null ? finder : BallFinder.missing(NO_LIMELIGHT);
     }
 
     /** reset() from an OpMode constructor: skipped after an earlier INIT error, and its own error kept for initCheck(). */
