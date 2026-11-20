@@ -20,7 +20,7 @@ public class FakeBallFinder implements BallFinder {
     /** Half the horizontal field of view kept (degrees), a little inside the Limelight 3A's +-29.8. */
     public static final double VIEW_HALF_DEG = 27;
     /** Nearest ground range from the lens at which a ball centre is still in the picture. */
-    public static final double MIN_RANGE_IN = 9.5;
+    public static final double MIN_RANGE_IN = 10.5;
 
     /** True if the ball is within the view cone from the lens (CAM_FORWARD_IN ahead of the centre) and range. */
     public static boolean inView(Pose robot, FloorBall ball) {

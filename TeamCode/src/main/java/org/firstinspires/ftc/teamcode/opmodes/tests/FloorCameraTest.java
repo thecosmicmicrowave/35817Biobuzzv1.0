@@ -30,7 +30,7 @@ public class FloorCameraTest extends NextOpMode {
 
     private static final String BALL_COLOR = "#FFEB3B";
     private static final String ROUTE_COLOR = "#4CAF50";
-    private static final double BALL_DRAW_RADIUS_IN = 2.06;
+    private static final double BALL_DRAW_RADIUS_IN = 1.4;
 
     private final Robot robot;
     private final RobotTelemetry tele;

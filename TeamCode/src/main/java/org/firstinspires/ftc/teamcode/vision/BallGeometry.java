@@ -20,7 +20,7 @@ public final class BallGeometry {
     /** Lens tilt below horizontal, degrees. */
     public static double CAM_PITCH_DOWN_DEG = 11.0;
     /** Pollen radius (CAD), inches. */
-    public static double BALL_RADIUS_IN = 2.06;
+    public static double BALL_RADIUS_IN = 1.4;
     /** Balls farther than this from the lens (on the floor) are ignored: small angle errors grow with range. */
     public static double MAX_RANGE_IN = 72;
 

@@ -24,7 +24,7 @@ public class BallGeometryTest {
         BallGeometry.CAM_LEFT_IN = 0;
         BallGeometry.CAM_HEIGHT_IN = 7.97;
         BallGeometry.CAM_PITCH_DOWN_DEG = 11.0;
-        BallGeometry.BALL_RADIUS_IN = 2.06;
+        BallGeometry.BALL_RADIUS_IN = 1.4;
         BallGeometry.MAX_RANGE_IN = 72;
     }
 
@@ -42,7 +42,7 @@ public class BallGeometryTest {
     public void crosshairBallIsStraightAheadWhereThePitchedRayMeetsTheBallPlane() {
         FloorBall ball = BallGeometry.toField(0, 0, new Pose(0, 0, 0));
         assertNotNull(ball);
-        double drop = 7.97 - 2.06;
+        double drop = 7.97 - 1.4;
         assertEquals(5.57 + drop / Math.tan(Math.toRadians(11)), ball.x, EPS);
         assertEquals(0, ball.y, EPS);
     }
@@ -56,7 +56,7 @@ public class BallGeometryTest {
         double dx = Math.cos(p);
         double dy = -Math.tan(Math.toRadians(10));
         double dz = -Math.sin(p);
-        double s = (7.97 - 2.06) / -dz;
+        double s = (7.97 - 1.4) / -dz;
         assertEquals(5.57 + s * dx, ball.x, EPS);
         assertEquals(s * dy, ball.y, EPS);
     }
@@ -71,7 +71,7 @@ public class BallGeometryTest {
         double t = Math.tan(Math.toRadians(-10));
         double dx = Math.cos(p) + t * Math.sin(p);
         double dz = -Math.sin(p) + t * Math.cos(p);
-        assertEquals(5.57 + (7.97 - 2.06) / -dz * dx, low.x, EPS);
+        assertEquals(5.57 + (7.97 - 1.4) / -dz * dx, low.x, EPS);
         assertEquals(true, low.x < mid.x);
     }
 
@@ -126,10 +126,10 @@ public class BallGeometryTest {
     }
 
     @Test
-    public void crosshairBallIsAboutThirtyFiveInchesAhead() {
+    public void crosshairBallIsAboutThirtyNineInchesAhead() {
         FloorBall ball = BallGeometry.toField(0, 0, new Pose(0, 0, 0));
         assertNotNull(ball);
-        assertEquals(35.97, ball.x, 0.02);
+        assertEquals(39.37, ball.x, 0.02);
         assertEquals(0, ball.y, EPS);
     }
 

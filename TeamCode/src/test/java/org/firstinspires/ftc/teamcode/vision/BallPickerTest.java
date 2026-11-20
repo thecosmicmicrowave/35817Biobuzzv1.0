@@ -31,7 +31,7 @@ public class BallPickerTest {
         savedMax = BallPicker.MAX_BALLS;
         BallPicker.MERGE_IN = 3;
         BallPicker.HALF_MARGIN_IN = 2;
-        BallPicker.INTAKE_REACH_IN = 7.6;
+        BallPicker.INTAKE_REACH_IN = 8.3;
         BallPicker.OVERSHOOT_IN = 3;
         BallPicker.MAX_BALLS = 4;
         savedFrame = new double[] {Field.FRAME_MIN_X, Field.FRAME_MAX_X, Field.FRAME_MIN_Y, Field.FRAME_MAX_Y};
@@ -94,7 +94,7 @@ public class BallPickerTest {
         Pose start = new Pose(110, 30, 0);
         List<Pose> route = BallPicker.route(start, Collections.singletonList(ball(130, 30)), Alliance.BLUE, 4);
         assertEquals(1, route.size());
-        assertEquals(130 - (7.6 - 3), route.get(0).x(), EPS);
+        assertEquals(130 - (8.3 - 3), route.get(0).x(), EPS);
         assertEquals(30, route.get(0).y(), EPS);
         assertEquals(0, route.get(0).heading(), EPS);
     }
@@ -209,9 +209,10 @@ public class BallPickerTest {
 
     @Test
     public void aBallWhoseTargetPutsTheRobotInTheHiveFrameIsNotPicked() {
-        // Ball just past the frame's right edge; the intake reaching it overlaps the frame.
+        // Ball 3 in past the frame's right edge: the robot centre stops 8.3 - 3 = 5.3 in beyond it, so the 9.70 in
+        // front bumper reaches 1.4 in into the frame.
         Pose start = new Pose(115, 70, Math.PI);
-        List<Pose> route = BallPicker.route(start, Collections.singletonList(ball(Field.FRAME_MAX_X + 5, 70)),
+        List<Pose> route = BallPicker.route(start, Collections.singletonList(ball(Field.FRAME_MAX_X + 3, 70)),
                 Alliance.BLUE, 4);
         assertTrue(route.isEmpty());
     }

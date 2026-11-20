@@ -23,7 +23,8 @@ public final class LimelightBallFinder implements BallFinder {
 
     public static String DEVICE_NAME = "limelight";
     public static int PIPELINE = 0;
-    public static String BALL_CLASS = "pollen";
+    /** Hive Vision v2.0.0 labels.txt: yellow_pollen, red_nectar, blue_nectar. */
+    public static String BALL_CLASS = "yellow_pollen";
     public static double MIN_CONFIDENCE = 0.5;
     public static int FRAMES = 5;
     public static double LOOK_TIMEOUT_MS = 300;

@@ -24,8 +24,8 @@ public final class BallPicker {
     public static double MERGE_IN = 3;
     /** A ball must be this far inside our half. */
     public static double HALF_MARGIN_IN = 2;
-    /** Robot centre to the ball centre when the ball touches the front bumper (9.70 - 2.06). */
-    public static double INTAKE_REACH_IN = 7.6;
+    /** Robot centre to the ball centre when the ball touches the front bumper (9.70 - 1.4). */
+    public static double INTAKE_REACH_IN = 8.3;
     /** Drive this much past "touching" so the ball is taken in. */
     public static double OVERSHOOT_IN = 3;
     /** The footprint stays this far inside the walls (bumper clearance). */
