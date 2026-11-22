@@ -65,6 +65,7 @@ public final class LimelightBallFinder implements BallFinder {
     private final Limelight3A limelight;
     private boolean closed = false;
     private List<String> lastDetections = Collections.emptyList();
+    private List<double[]> lastAngles = Collections.emptyList();
 
     private LimelightBallFinder(Limelight3A limelight) {
         this.limelight = limelight;
@@ -148,6 +149,7 @@ public final class LimelightBallFinder implements BallFinder {
             lines.add("Limelight read failed: " + e);
         }
         List<double[]> fused = fuseFrames(boxes);
+        lastAngles = fused;
         lines.add(0, String.format(Locale.US, "%d frames, %d boxes -> %d balls%s", boxes.size(), detections,
                 fused.size(), boxes.size() < MIN_FRAMES
                         ? String.format(Locale.US, " (too few frames: need %d)", MIN_FRAMES) : ""));
@@ -189,6 +191,11 @@ public final class LimelightBallFinder implements BallFinder {
     /** What the last look saw, one line per pollen detection. */
     public List<String> lastDetections() {
         return lastDetections;
+    }
+
+    /** The last look's fused balls as {tx, ty, hits, mean confidence} degrees (calibration). */
+    public List<double[]> lastAngles() {
+        return lastAngles;
     }
 
     @Override

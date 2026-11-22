@@ -133,8 +133,17 @@ public final class BallPicker {
         return merged;
     }
 
+    /**
+     * Practice tiles, no real field: ignore the virtual field (centre line, walls, hive frame). Only Floor Pickup Test
+     * sets it; it is reset at the end of that OpMode and at every auto's start. Ball bumping is still checked.
+     */
+    public static boolean practice = false;
+
     /** The ball is HALF_MARGIN_IN or more inside our half. */
     public static boolean ballOnOurHalf(Alliance alliance, double x) {
+        if (practice) {
+            return true;
+        }
         double mid = Field.SIZE_IN / 2;
         return alliance == Alliance.BLUE ? x >= mid + HALF_MARGIN_IN : x <= mid - HALF_MARGIN_IN;
     }
@@ -169,6 +178,9 @@ public final class BallPicker {
      * planner's start-turn sweep). Alliance-free: the walls and frame are symmetric.
      */
     public static boolean turnClear(double x, double y, double from, double to) {
+        if (practice) {
+            return true;
+        }
         double sweep = wrap(to - from);
         for (int s = 0; s <= TURN_SAMPLES; s++) {
             if (!footprintFits(x, y, from + sweep * s / TURN_SAMPLES)) {
@@ -496,6 +508,9 @@ public final class BallPicker {
     private static boolean fits(double x, double y, double heading) {
         if (Double.isNaN(x) || Double.isNaN(y) || Double.isNaN(heading)) {
             return false;
+        }
+        if (practice) {
+            return true;
         }
         if (x < Field.SIZE_IN / 2) {
             return false;

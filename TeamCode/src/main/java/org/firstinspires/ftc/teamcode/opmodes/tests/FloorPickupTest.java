@@ -47,6 +47,11 @@ public class FloorPickupTest extends NextOpMode {
     public static double PRACTICE_HEADING_DEG = 90;
     /** Balls per run (the hopper's free room on the real robot). */
     public static int MAX_BALLS = 4;
+    /**
+     * Start in practice mode: the planner ignores the virtual field (centre line, walls, hive frame), which is not
+     * there on practice tiles. Dpad up toggles it while idle.
+     */
+    public static boolean PRACTICE_MODE = true;
 
     /** Seen balls the plan does not take. */
     private static final String BALL_COLOR = "#FFEB3B";
@@ -78,6 +83,12 @@ public class FloorPickupTest extends NextOpMode {
         robot.initFollower(hardwareMap, practicePose());
         robot.useBalls(LimelightBallFinder.open(hardwareMap));
         robot.resetInInit();
+        BallPicker.practice = PRACTICE_MODE;
+    }
+
+    /** Toggle practice mode (no virtual centre line, walls or hive frame). */
+    private void togglePractice() {
+        BallPicker.practice = !BallPicker.practice;
     }
 
     private static Pose practicePose() {
@@ -93,6 +104,9 @@ public class FloorPickupTest extends NextOpMode {
 
     @Override
     public void disabledPeriodic() {
+        if (gamepad1.dpadUpWasPressed()) {
+            togglePractice();
+        }
         preview();
         show();
     }
@@ -118,6 +132,8 @@ public class FloorPickupTest extends NextOpMode {
         } else if (gamepad1.yWasPressed() && !running) {
             robot.follower().setPose(practicePose());
             robot.follower().hold(practicePose());
+        } else if (gamepad1.dpadUpWasPressed() && !running) {
+            togglePractice();
         }
 
         if (!running) {
@@ -128,6 +144,7 @@ public class FloorPickupTest extends NextOpMode {
 
     @Override
     public void end() {
+        BallPicker.practice = false;
         if (run != null && run.isScheduled()) {
             run.cancel();
         }
@@ -203,6 +220,9 @@ public class FloorPickupTest extends NextOpMode {
         boolean running = run != null && run.isScheduled();
         Pose pose = robot.pose();
         tele.add("state", running ? "RUNNING (B = stop)" : "idle (A = pick up, Y = reset pose)");
+        tele.add("field", BallPicker.practice
+                ? "PRACTICE: no centre line / walls / hive frame (dpad up = real field)"
+                : "real field: centre line, walls, hive frame (dpad up = practice)");
         BallFinder finder = robot.balls();
         if (!finder.problem().isEmpty()) {
             tele.add("Limelight", finder.problem());

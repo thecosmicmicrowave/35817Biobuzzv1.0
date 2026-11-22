@@ -8,6 +8,7 @@ import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.MathUtil;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
+import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.HiveCamera;
 import org.firstinspires.ftc.teamcode.vision.LimelightBallFinder;
 
@@ -33,6 +34,7 @@ public abstract class MainAuto extends NextOpMode {
         robot.flywheel.arm();
         robot.useHive(HiveCamera.open(hardwareMap, alliance));
         robot.useBalls(LimelightBallFinder.open(hardwareMap));
+        BallPicker.practice = false; // a Floor Pickup Test left running practice mode never carries into an auto
     }
 
     /** Auto routine. */

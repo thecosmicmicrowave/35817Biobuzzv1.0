@@ -30,6 +30,15 @@ public final class BallGeometry {
     private BallGeometry() {
     }
 
+    /**
+     * Calibration: the CAM_PITCH_DOWN_DEG that puts a ball seen at tyDeg (straight ahead, tx about 0) at
+     * lensForwardIn ahead of the lens on the floor. For tx = 0 the ray is exactly pitch - ty below level, so
+     * pitch = atan((CAM_HEIGHT_IN - BALL_RADIUS_IN) / lensForwardIn) + ty.
+     */
+    public static double pitchForDistance(double tyDeg, double lensForwardIn) {
+        return Math.toDegrees(Math.atan2(CAM_HEIGHT_IN - BALL_RADIUS_IN, lensForwardIn)) + tyDeg;
+    }
+
     /** The ball centre on the field, or null when the ray does not come down to the ball in range. */
     public static FloorBall toField(double txDeg, double tyDeg, Pose robot) {
         if (!Double.isFinite(txDeg) || !Double.isFinite(tyDeg)) {

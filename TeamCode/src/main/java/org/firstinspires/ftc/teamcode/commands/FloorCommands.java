@@ -1,6 +1,8 @@
 package org.firstinspires.ftc.teamcode.commands;
 
+import static com.pedropathing.ivy.groups.Groups.deadline;
 import static com.pedropathing.ivy.groups.Groups.sequential;
+import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 
 import com.bylazar.configurables.annotations.Configurable;
 import com.pedropathing.api.Paths;
@@ -12,6 +14,8 @@ import com.pedropathing.paths.Path;
 
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.pedro.LimitedMecanum;
+import org.firstinspires.ftc.teamcode.util.MathUtil;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
@@ -29,7 +33,7 @@ import java.util.List;
 public final class FloorCommands {
 
     /** Drive power cap while picking up, percent. */
-    public static double PICKUP_PCT = 50;
+    public static double PICKUP_PCT = 85;
     /** Keep intaking this long after the run past the last ball. */
     public static double AFTER_MS = 250;
     /** Looks only start once the robot is slower than this (in/s)... */
@@ -176,20 +180,44 @@ public final class FloorCommands {
     }
 
     /**
-     * Turn in place first if the curve asks for it, one intaking drive along the whole curve, then AFTER_MS more
-     * intake. An empty curve is a command that ends at once.
+     * The intake runs the whole time, without a break: through the turn in place (if the curve asks for one), the
+     * drive along the whole curve at PICKUP_PCT, and AFTER_MS more once the robot holds at the end. Stuck (slower
+     * than AutoCommands.STUCK_SPEED_IN_PER_S for AutoCommands.STUCK_MS) = stop the path and hold where it is. An
+     * empty curve is a command that ends at once.
      */
     static Command drive(Robot robot, BallCurve curve) {
         if (curve.isEmpty()) {
             return Commands.instant(() -> { });
         }
+        final Path path = path(curve);
+        final long[] lastMoveMs = {0};
+        final boolean[] gaveUp = {false};
         List<Command> steps = new ArrayList<>();
         if (curve.startTurn()) {
             steps.add(AutoCommands.turnTo(robot, curve.start()));
         }
-        steps.add(AutoCommands.driveIntakingUnjam(robot, path(curve), PICKUP_PCT));
-        steps.add(AutoCommands.intakeFor(robot, AFTER_MS));
-        return sequential(steps.toArray(new Command[0]));
+        steps.add(Commands.instant(() -> {
+            LimitedMecanum.maxPower = MathUtil.clamp(PICKUP_PCT / 100.0, 0, 1);
+            lastMoveMs[0] = System.currentTimeMillis();
+            gaveUp[0] = false;
+        }));
+        steps.add(follow(robot.follower(), path).raceWith(Commands.waitUntil(() -> {
+            Velocity v = robot.velocity();
+            long now = System.currentTimeMillis();
+            if (Math.hypot(v.vx, v.vy) > AutoCommands.STUCK_SPEED_IN_PER_S) {
+                lastMoveMs[0] = now;
+            }
+            gaveUp[0] = now - lastMoveMs[0] >= AutoCommands.STUCK_MS;
+            return gaveUp[0];
+        })));
+        steps.add(Commands.instant(() -> {
+            LimitedMecanum.maxPower = 1;
+            robot.follower().hold(gaveUp[0] ? robot.pose() : path.endPose());
+        }));
+        steps.add(Commands.waitMs(AFTER_MS));
+        return deadline(sequential(steps.toArray(new Command[0])), robot.intake.intake())
+                .then(robot.intake.stopIntake())
+                .then(Commands.instant(() -> LimitedMecanum.maxPower = 1));
     }
 
     /** The curve as one Pedro compound path of cubic Beziers, heading along the tangent (intake leading). */

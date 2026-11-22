@@ -141,4 +141,16 @@ public class BallGeometryTest {
         assertNull("past the max range", BallGeometry.toField(0, 0, new Pose(0, 0, 0)));
         assertNull(BallGeometry.toField(Double.NaN, 0, new Pose(0, 0, 0)));
     }
+
+    @Test
+    public void calibratedPitchPutsTheBallAtTheMeasuredDistance() {
+        // A ball seen at ty = -4 straight ahead, really 30 in ahead of the lens: with the pitch the calibration
+        // gives, toField puts it exactly there.
+        double pitch = BallGeometry.pitchForDistance(-4, 30);
+        BallGeometry.CAM_PITCH_DOWN_DEG = pitch;
+        FloorBall ball = BallGeometry.toField(0, -4, new Pose(0, 0, 0));
+        assertNotNull(ball);
+        assertEquals(BallGeometry.CAM_FORWARD_IN + 30, ball.x, EPS);
+        assertEquals(0, ball.y, EPS);
+    }
 }
