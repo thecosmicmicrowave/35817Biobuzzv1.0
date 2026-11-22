@@ -19,6 +19,7 @@ import org.firstinspires.ftc.teamcode.util.MathUtil;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
+import org.firstinspires.ftc.teamcode.vision.BallPlan;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 
 import java.util.ArrayList;
@@ -26,8 +27,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Auto floor pickup: look (scanning left and right if needed), plan one smooth curve that takes up to maxBalls pollen
- * on our half (BallPicker), drive it intaking without stopping.
+ * Auto floor pickup: look (scanning left and right if needed), plan up to maxBalls pollen on our half (BallPicker:
+ * one smooth curve, or a few stages when one curve cannot take them all), drive it intaking without a break.
  */
 @Configurable
 public final class FloorCommands {
@@ -63,6 +64,7 @@ public final class FloorCommands {
 
     private static List<FloorBall> lastSeen = Collections.emptyList();
     private static List<Pose> lastRoute = Collections.emptyList();
+    private static List<BallCurve> lastStages = Collections.emptyList();
     private static List<FloorBall> lastCovered = Collections.emptyList();
     private static List<Pose> lastPathPoints = Collections.emptyList();
     private static double lastPlanMs = 0;
@@ -137,8 +139,8 @@ public final class FloorCommands {
         return Commands.waitUntil(() -> stopped(robot.velocity())).raceWith(Commands.waitMs(STOP_WAIT_MS));
     }
 
-    /** One look from start, then plan; any failure (camera, null, planner) is an empty curve. */
-    static BallCurve plan(Pose start, BallFinder finder, Alliance alliance, int maxBalls) {
+    /** One look from start, then plan; any failure (camera, null, planner) is an empty plan. */
+    static BallPlan plan(Pose start, BallFinder finder, Alliance alliance, int maxBalls) {
         FloorScan scan = new FloorScan(start);
         scan.look(start, finder);
         return plan(start, scan, alliance, maxBalls);
@@ -148,24 +150,24 @@ public final class FloorCommands {
      * Plan from start with every ball the scan saw; a planner failure is an empty curve so the auto carries on.
      * Records the telemetry (lastSeen = the merged balls, lastScanLooks, ...).
      */
-    static BallCurve plan(Pose start, FloorScan scan, Alliance alliance, int maxBalls) {
+    static BallPlan plan(Pose start, FloorScan scan, Alliance alliance, int maxBalls) {
         List<FloorBall> seen = scan.balls();
-        BallCurve curve = BallCurve.EMPTY;
+        BallPlan curve = BallPlan.EMPTY;
         long planStart = System.nanoTime();
         try {
-            BallCurve planned = BallPicker.route(start, seen, alliance, maxBalls);
+            BallPlan planned = BallPicker.plan(start, seen, alliance, maxBalls);
             if (planned != null) {
                 curve = planned;
             }
         } catch (RuntimeException e) {
-            curve = BallCurve.EMPTY;
+            curve = BallPlan.EMPTY;
         }
         // The plan's own time (route + the drawing samples); the telemetry reasons below are not part of it.
         curve.samples();
         double planMs = (System.nanoTime() - planStart) / 1e6;
         List<String> reasons = Collections.emptyList();
         try {
-            reasons = BallPicker.whyNot(start, seen, alliance, maxBalls, curve);
+            reasons = BallPicker.whyNot(start, seen, alliance, maxBalls, curve.covered());
         } catch (RuntimeException e) {
             reasons = Collections.emptyList();
         }
@@ -173,6 +175,7 @@ public final class FloorCommands {
         lastReasons = reasons;
         lastScanLooks = scan.looks();
         lastRoute = curve.aims();
+        lastStages = curve.stages();
         lastCovered = curve.covered();
         lastPathPoints = curve.samples();
         lastPlanMs = planMs;
@@ -180,18 +183,31 @@ public final class FloorCommands {
     }
 
     /**
-     * The intake runs the whole time, without a break: through the turn in place (if the curve asks for one), the
-     * drive along the whole curve at PICKUP_PCT, and AFTER_MS more once the robot holds at the end. Stuck (slower
-     * than AutoCommands.STUCK_SPEED_IN_PER_S for AutoCommands.STUCK_MS) = stop the path and hold where it is. An
-     * empty curve is a command that ends at once.
+     * One command for the whole pickup. The intake runs the whole time, without a break: through every stage (its
+     * turn in place if it has one, then its curve at PICKUP_PCT) and AFTER_MS more once the robot holds at the end.
+     * Stuck in a stage (slower than AutoCommands.STUCK_SPEED_IN_PER_S for AutoCommands.STUCK_MS) = stop that path,
+     * hold where it is, and skip the stages after it (no re-plan: the balls they wanted are left). An empty plan is a
+     * command that ends at once.
      */
-    static Command drive(Robot robot, BallCurve curve) {
-        if (curve.isEmpty()) {
+    static Command drive(Robot robot, BallPlan plan) {
+        if (plan.isEmpty()) {
             return Commands.instant(() -> { });
         }
+        final boolean[] gaveUp = {false};
+        List<Command> steps = new ArrayList<>();
+        for (final BallCurve stage : plan.stages()) {
+            steps.add(Commands.lazy(() -> gaveUp[0] ? Commands.instant(() -> { }) : stage(robot, stage, gaveUp)));
+        }
+        steps.add(Commands.waitMs(AFTER_MS));
+        return deadline(sequential(steps.toArray(new Command[0])), robot.intake.intake())
+                .then(robot.intake.stopIntake())
+                .then(Commands.instant(() -> LimitedMecanum.maxPower = 1));
+    }
+
+    /** One stage: its turn in place if any, then its curve with the stuck check; holds at the end (or where stuck). */
+    private static Command stage(Robot robot, BallCurve curve, boolean[] gaveUp) {
         final Path path = path(curve);
         final long[] lastMoveMs = {0};
-        final boolean[] gaveUp = {false};
         List<Command> steps = new ArrayList<>();
         if (curve.startTurn()) {
             steps.add(AutoCommands.turnTo(robot, curve.start()));
@@ -199,7 +215,6 @@ public final class FloorCommands {
         steps.add(Commands.instant(() -> {
             LimitedMecanum.maxPower = MathUtil.clamp(PICKUP_PCT / 100.0, 0, 1);
             lastMoveMs[0] = System.currentTimeMillis();
-            gaveUp[0] = false;
         }));
         steps.add(follow(robot.follower(), path).raceWith(Commands.waitUntil(() -> {
             Velocity v = robot.velocity();
@@ -214,10 +229,7 @@ public final class FloorCommands {
             LimitedMecanum.maxPower = 1;
             robot.follower().hold(gaveUp[0] ? robot.pose() : path.endPose());
         }));
-        steps.add(Commands.waitMs(AFTER_MS));
-        return deadline(sequential(steps.toArray(new Command[0])), robot.intake.intake())
-                .then(robot.intake.stopIntake())
-                .then(Commands.instant(() -> LimitedMecanum.maxPower = 1));
+        return sequential(steps.toArray(new Command[0]));
     }
 
     /** The curve as one Pedro compound path of cubic Beziers, heading along the tangent (intake leading). */
@@ -254,7 +266,12 @@ public final class FloorCommands {
         return lastRoute;
     }
 
-    /** The balls the last pickUp's curve sweeps into the intake (telemetry). */
+    /** Every stage of the last pickUp's plan, in order (one curve each; stage k starts where k-1 ended). */
+    public static List<BallCurve> lastStages() {
+        return lastStages;
+    }
+
+    /** The balls the last pickUp's plan sweeps into the intake, all stages (telemetry). */
     public static List<FloorBall> lastCovered() {
         return lastCovered;
     }

@@ -10,7 +10,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Which floor balls to take and the one smooth curve that takes them (see {@link BallCurve}).
@@ -78,6 +80,11 @@ public final class BallPicker {
     public static final String WHY_OVER_MAX = "over max";
     /** whyNot(): it could be taken, but another plan took more balls or was cheaper. */
     public static final String WHY_NOT_BEST = "not in best plan";
+
+    /** Most stages (curves) one pickup may take to reach maxBalls when one curve cannot take them all. */
+    public static int MAX_STAGES = 3;
+    /** First-stage curves tried when one curve falls short (each the best for its set of balls). */
+    public static int STAGE1_CANDIDATES = 5;
 
     /** Tests only: false turns off the lower-bound pruning (same answer, every sequence walked). */
     static boolean boundPruning = true;
@@ -190,6 +197,139 @@ public final class BallPicker {
         return true;
     }
 
+    /**
+     * The whole pickup, four balls first: the best single curve if it takes all it could (min(maxBalls, MAX_BALLS),
+     * or every ball on our half if fewer); else up to MAX_STAGES curves. Stage 1 is each of the STAGE1_CANDIDATES best
+     * first curves (the best for each set of balls it takes, most balls then cheapest); every later stage starts
+     * where the one before ended, facing the way it ended (it may turn in place first), and is the best curve over the
+     * balls still on the floor with the hopper room left. Taken balls leave the floor; no stage may push a ball that
+     * is still there. Best plan: most balls, then fewest stages, then lowest total score. Red is blue rotated.
+     */
+    public static BallPlan plan(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls) {
+        if (alliance == Alliance.RED) {
+            return planBlue(Field.rotate180(robot), rotate(seen), maxBalls).rotate180();
+        }
+        return planBlue(robot, seen, maxBalls);
+    }
+
+    private static BallPlan planBlue(Pose robot, List<FloorBall> seen, int maxBalls) {
+        int most = Math.min(maxBalls, MAX_BALLS);
+        if (most <= 0) {
+            return BallPlan.EMPTY;
+        }
+        List<FloorBall> all = tracked(robot, seen);
+        int wanted = 0;
+        for (FloorBall b : all) {
+            if (ballOnOurHalf(Alliance.BLUE, b.x)) {
+                wanted++;
+            }
+        }
+        int enough = Math.min(most, wanted);
+        List<BallCurve> firsts = stageCurves(robot, all, most, Math.max(1, STAGE1_CANDIDATES));
+        if (firsts.isEmpty()) {
+            return BallPlan.EMPTY;
+        }
+        BallPlan best = BallPlan.of(firsts.get(0));
+        if (firsts.get(0).covered().size() >= enough || MAX_STAGES <= 1) {
+            return best;
+        }
+        for (BallCurve first : firsts) {
+            List<BallCurve> stages = new ArrayList<>();
+            stages.add(first);
+            List<FloorBall> left = without(all, first.covered());
+            int taken = first.covered().size();
+            while (stages.size() < MAX_STAGES && taken < enough) {
+                BallCurve last = stages.get(stages.size() - 1);
+                List<BallCurve> next = stageCurves(last.end(), left, most - taken, 1);
+                if (next.isEmpty() || next.get(0).covered().isEmpty()) {
+                    break;
+                }
+                stages.add(next.get(0));
+                left = without(left, next.get(0).covered());
+                taken += next.get(0).covered().size();
+            }
+            BallPlan candidate = new BallPlan(stages);
+            if (better(candidate, best)) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /** Most balls, then fewest stages, then the lowest total score. */
+    private static boolean better(BallPlan a, BallPlan b) {
+        int na = a.covered().size();
+        int nb = b.covered().size();
+        if (na != nb) {
+            return na > nb;
+        }
+        if (a.stageCount() != b.stageCount()) {
+            return a.stageCount() < b.stageCount();
+        }
+        return a.cost() < b.cost() - TIE_IN;
+    }
+
+    /** These balls less the taken ones. */
+    private static List<FloorBall> without(List<FloorBall> balls, List<FloorBall> taken) {
+        List<FloorBall> out = new ArrayList<>();
+        for (FloorBall b : balls) {
+            if (!near(taken, b, TINY)) {
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Blue: up to k single curves from robot over these balls taking at most `most`, the best for each set of balls
+     * taken, most balls then cheapest first. k = 1 is routeBlue.
+     */
+    private static List<BallCurve> stageCurves(Pose robot, List<FloorBall> seen, int most, int k) {
+        List<BallCurve> out = new ArrayList<>();
+        if (most <= 0) {
+            return out;
+        }
+        List<FloorBall> aims = aims(robot, seen);
+        if (aims.isEmpty()) {
+            return out;
+        }
+        Planner planner = new Planner(robot, aims, tracked(robot, seen), most);
+        planner.collect = k > 1;
+        int[] best = planner.search();
+        if (best == null) {
+            return out;
+        }
+        out.add(build(robot, ordered(aims, best), planner.bestTurn, planner.bestCut, planner.bestExt,
+                planner.bestScore, planner.balls(planner.bestCover)));
+        if (k > 1) {
+            List<Planner.Chain> chains = new ArrayList<>(planner.chains.values());
+            Collections.sort(chains, new Comparator<Planner.Chain>() {
+                @Override
+                public int compare(Planner.Chain a, Planner.Chain b) {
+                    return a.count != b.count ? Integer.compare(b.count, a.count) : Double.compare(a.score, b.score);
+                }
+            });
+            for (Planner.Chain c : chains) {
+                if (out.size() >= k) {
+                    break;
+                }
+                if (c.cover == planner.bestCover) {
+                    continue;
+                }
+                out.add(build(robot, ordered(aims, c.order), c.turn, c.cut, c.ext, c.score, planner.balls(c.cover)));
+            }
+        }
+        return out;
+    }
+
+    private static List<FloorBall> ordered(List<FloorBall> aims, int[] order) {
+        List<FloorBall> out = new ArrayList<>();
+        for (int i : order) {
+            out.add(aims.get(i - 1));
+        }
+        return out;
+    }
+
     /** The best curve (most balls taken, then lowest score), or BallCurve.EMPTY. */
     public static BallCurve route(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls) {
         if (alliance == Alliance.RED) {
@@ -209,15 +349,21 @@ public final class BallPicker {
      */
     public static List<String> whyNot(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls,
                                       BallCurve plan) {
+        return whyNot(robot, seen, alliance, maxBalls, plan.covered());
+    }
+
+    /** whyNot() for a whole (possibly multi-stage) plan: covered = every ball it takes. */
+    public static List<String> whyNot(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls,
+                                      List<FloorBall> covered) {
         if (alliance == Alliance.RED) {
-            return whyNot(Field.rotate180(robot), rotate(seen), Alliance.BLUE, maxBalls, plan.rotate180());
+            return whyNot(Field.rotate180(robot), rotate(seen), Alliance.BLUE, maxBalls, rotate(covered));
         }
         List<FloorBall> tracked = tracked(robot, seen);
         List<FloorBall> aims = aims(robot, seen);
         int most = Math.min(maxBalls, MAX_BALLS);
         List<String> out = new ArrayList<>();
         for (FloorBall b : seen) {
-            if (near(plan.covered(), b, MERGE_IN)) {
+            if (near(covered, b, MERGE_IN)) {
                 out.add("");
             } else if (!ballOnOurHalf(Alliance.BLUE, b.x)) {
                 out.add(WHY_OTHER_HALF);
@@ -630,6 +776,20 @@ public final class BallPicker {
         double bestCut;
         double bestExt;
         int potential;
+        /** With collect: the cheapest complete chain for each set of balls taken. */
+        boolean collect;
+        final Map<Long, Chain> chains = new HashMap<>();
+
+        /** A complete chain, for stage planning. */
+        static final class Chain {
+            int[] order;
+            long cover;
+            int count;
+            double score;
+            boolean turn;
+            double cut;
+            double ext;
+        }
 
         Planner(Pose robot, List<FloorBall> aims, List<FloorBall> tracked, int maxBalls) {
             m = aims.size();
@@ -842,6 +1002,21 @@ public final class BallPicker {
             if (count == 0 || count > maxBalls) {
                 return;
             }
+            if (collect) {
+                Chain have = chains.get(c);
+                if (have == null || total < have.score - TIE_IN
+                        || (Math.abs(total - have.score) <= TIE_IN && depth < have.order.length)) {
+                    Chain ch = new Chain();
+                    ch.order = Arrays.copyOf(order, depth);
+                    ch.cover = c;
+                    ch.count = count;
+                    ch.score = total;
+                    ch.turn = firstBefore == turn;
+                    ch.cut = endCut[ek];
+                    ch.ext = endExt[ek];
+                    chains.put(c, ch);
+                }
+            }
             // Equal scores (a straight run through collinear aims costs the same as one aim at its end): fewer aims.
             boolean tie = Math.abs(total - bestScore) <= TIE_IN;
             if (count > bestCount || (count == bestCount && !tie && total < bestScore)
@@ -999,7 +1174,7 @@ public final class BallPicker {
                 pieceCut = 1;
                 pieceExt = 0;
                 if (bezierControls(before, from, to, none)) {
-                    v = sampleEnd(controls);
+                    v = sampleEnd(controls, aimBalls[to]);
                 }
                 endMemo[ek] = v;
                 endCover[ek] = pieceCover;
@@ -1098,7 +1273,7 @@ public final class BallPicker {
          * straight along the aim's tangent, and a ball taken on that stretch moves the end on again. Only what happens
          * before the end counts. Sets pieceCover / pieceHit / pieceCut / pieceExt.
          */
-        private double sampleEnd(double[] c) {
+        private double sampleEnd(double[] c, long target) {
             double[] t = new double[] {c[6] - c[4], c[7] - c[5]};
             double tl = Math.hypot(t[0], t[1]);
             if (tl < TINY) {
@@ -1143,7 +1318,7 @@ public final class BallPicker {
                 }
             }
             double length = run[steps];
-            double endAt = endFor(takenAt, takenIdx, length);
+            double endAt = endFor(takenAt, takenIdx, length, target);
             if (endAt <= length) {
                 int e = 1;
                 while (e < steps && run[e] < endAt) {
@@ -1174,7 +1349,7 @@ public final class BallPicker {
                 }
                 s++;
                 record(s, length + ext, x, y, t[0], t[1], takenAt, takenIdx, hitIdx);
-                endAt = Math.max(endAt, endFor(takenAt, takenIdx, length + ext));
+                endAt = Math.max(endAt, endFor(takenAt, takenIdx, length + ext, target));
             }
             pieceCut = 1;
             pieceExt = ext;
@@ -1201,11 +1376,20 @@ public final class BallPicker {
         }
 
         /** END_PAST_IN after the last take so far, at least MIN_END_IN; with no take, the whole length. */
-        private double endFor(double[] takenAt, int[] takenIdx, double length) {
+        private double endFor(double[] takenAt, int[] takenIdx, double length, long target) {
+            // The aim's own balls decide where the run ends (balls the Bezier would take after them are not reached);
+            // with none of them taken, the last take of any ball.
             double last = Double.NEGATIVE_INFINITY;
             for (int n = 0; n < nearCount; n++) {
-                if (takenIdx[n] >= 0) {
+                if (takenIdx[n] >= 0 && (target >> near[n] & 1) != 0) {
                     last = Math.max(last, takenAt[n]);
+                }
+            }
+            if (last == Double.NEGATIVE_INFINITY) {
+                for (int n = 0; n < nearCount; n++) {
+                    if (takenIdx[n] >= 0) {
+                        last = Math.max(last, takenAt[n]);
+                    }
                 }
             }
             if (last == Double.NEGATIVE_INFINITY) {

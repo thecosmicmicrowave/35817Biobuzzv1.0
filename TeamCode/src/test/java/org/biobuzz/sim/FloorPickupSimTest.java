@@ -80,6 +80,8 @@ public class FloorPickupSimTest {
         double[][] points;
         double[][] covered;
         int[] scan;
+        int[] stages;
+        double[][] lastCovered;
 
         @Override
         public synchronized void accept(String id, String event) {
@@ -138,6 +140,8 @@ public class FloorPickupSimTest {
         Object savedPoints = AutoSimTest.swapIn(FloorPickupSim.POINTS_KEY, null);
         Object savedCovered = AutoSimTest.swapIn(FloorPickupSim.COVERED_KEY, null);
         Object savedScan = AutoSimTest.swapIn(FloorPickupSim.SCAN_KEY, null);
+        Object savedStages = AutoSimTest.swapIn(FloorPickupSim.STAGES_KEY, null);
+        Object savedLast = AutoSimTest.swapIn(FloorPickupSim.LAST_COVERED_KEY, null);
         OpModeRunResult result;
         try {
             result = watch.sim.runner(sim, dt -> watch.afterStep())
@@ -148,6 +152,8 @@ public class FloorPickupSimTest {
             watch.points = (double[][]) OpMode.blackboard.get(FloorPickupSim.POINTS_KEY);
             watch.covered = (double[][]) OpMode.blackboard.get(FloorPickupSim.COVERED_KEY);
             watch.scan = (int[]) OpMode.blackboard.get(FloorPickupSim.SCAN_KEY);
+            watch.stages = (int[]) OpMode.blackboard.get(FloorPickupSim.STAGES_KEY);
+            watch.lastCovered = (double[][]) OpMode.blackboard.get(FloorPickupSim.LAST_COVERED_KEY);
         } finally {
             AutoSimTest.putBack(StepMarks.SINK_KEY, savedSteps);
             AutoSimTest.putBack(FloorPickupSim.ROUTE_KEY, savedRoute);
@@ -155,6 +161,8 @@ public class FloorPickupSimTest {
             AutoSimTest.putBack(FloorPickupSim.POINTS_KEY, savedPoints);
             AutoSimTest.putBack(FloorPickupSim.COVERED_KEY, savedCovered);
             AutoSimTest.putBack(FloorPickupSim.SCAN_KEY, savedScan);
+            AutoSimTest.putBack(FloorPickupSim.STAGES_KEY, savedStages);
+            AutoSimTest.putBack(FloorPickupSim.LAST_COVERED_KEY, savedLast);
         }
         StringBuilder where = new StringBuilder();
         if (watch.route != null) {
@@ -247,8 +255,17 @@ public class FloorPickupSimTest {
         StringBuilder passes = new StringBuilder();
         int from = 0;
         int firstPass = -1;
-        // Every aim but the last: the run now ends short of a last aim once its balls are in (checked below).
-        for (int a = 0; a + 1 < watch.route.length; a++) {
+        // Every aim but each stage's last: a stage ends short of its last aim once its balls are in.
+        boolean[] stageLast = new boolean[watch.route.length];
+        int at = 0;
+        for (int n : watch.stages) {
+            at += n;
+            stageLast[at - 1] = true;
+        }
+        for (int a = 0; a < watch.route.length; a++) {
+            if (stageLast[a]) {
+                continue;
+            }
             double[] ball = watch.route[a];
             int best = -1;
             double bestDist = Double.MAX_VALUE;
@@ -275,9 +292,11 @@ public class FloorPickupSimTest {
         }
         System.out.println(name + ": closest approach to each ball:" + passes);
         // No stops: from the first take or aim to the last, the true speed never drops near zero.
-        int spanFrom = firstPass;
-        int spanTo = from;
-        for (double[] b : watch.covered) {
+        // With stages the robot stops and turns between them on purpose: then only the last stage's takes count.
+        boolean staged = watch.stages.length > 1;
+        int spanFrom = staged ? Integer.MAX_VALUE : firstPass;
+        int spanTo = staged ? -1 : from;
+        for (double[] b : staged ? watch.lastCovered : watch.covered) {
             int i = indexOf(balls, b);
             spanFrom = Math.min(spanFrom, takenAt[i]);
             spanTo = Math.max(spanTo, takenAt[i]);
@@ -303,7 +322,7 @@ public class FloorPickupSimTest {
         double ey = watch.sim.pedroY();
         double eh = watch.sim.heading();
         double farthest = -Double.MAX_VALUE;
-        for (double[] b : watch.covered) {
+        for (double[] b : watch.lastCovered) {
             farthest = Math.max(farthest, (b[0] - ex) * Math.cos(eh) + (b[1] - ey) * Math.sin(eh));
         }
         double past = Field.ROBOT_FRONT_IN - farthest;
@@ -373,6 +392,22 @@ public class FloorPickupSimTest {
         System.out.println("Scan: the plan takes " + watch.covered.length + " of the 4");
         assertEquals("balls the plan takes", 4, watch.covered.length);
         assertDroveTheCurve("Scan", watch, FloorPickupSim.Scan.BALLS, watch.covered.length);
+    }
+
+    @Test
+    public void pickUpTakesFourBallsInTwoStagesWhenOneCurveCannot() {
+        Watch watch = run(FloorPickupSim.Stages.class, FloorPickupSim.Stages.START);
+        System.out.println("Stages: " + watch.stages.length + " stage(s), takes " + watch.covered.length);
+        assertEquals("stages", 2, watch.stages.length);
+        assertDroveTheCurve("Stages", watch, FloorPickupSim.Stages.BALLS, 4);
+    }
+
+    @Test
+    public void pickUpTakesFourBallsInTwoStagesInPracticeMode() {
+        Watch watch = run(FloorPickupSim.PracticeStages.class, FloorPickupSim.Stages.START);
+        System.out.println("PracticeStages: " + watch.stages.length + " stage(s), takes " + watch.covered.length);
+        assertEquals("balls taken", 4, watch.covered.length);
+        assertDroveTheCurve("PracticeStages", watch, FloorPickupSim.Stages.BALLS, 4);
     }
 
     @Test

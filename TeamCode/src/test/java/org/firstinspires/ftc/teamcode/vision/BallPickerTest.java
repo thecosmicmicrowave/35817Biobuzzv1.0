@@ -598,6 +598,135 @@ public class BallPickerTest {
         }
     }
 
+    // ---- stages: four balls first ----
+
+    /** Two pairs far apart sideways: one curve takes only one pair (2 balls). */
+    private static final Pose PAIRS_START = new Pose(115, 20, Math.PI / 2);
+
+    private static List<FloorBall> pairs() {
+        return balls(ball(105, 50), ball(105, 58), ball(128, 40), ball(128, 48));
+    }
+
+    /** Walk every stage's samples in order: no ball enters the footprint before it is taken; covered() complete. */
+    private static void assertPlanNoBumps(BallPlan plan, List<FloorBall> balls) {
+        boolean[] taken = new boolean[balls.size()];
+        for (BallCurve stage : plan.stages()) {
+            assertEverySampleFits(stage);
+            for (Pose p : stage.samples()) {
+                double tx = Math.cos(p.heading());
+                double ty = Math.sin(p.heading());
+                for (int i = 0; i < balls.size(); i++) {
+                    if (taken[i]) {
+                        continue;
+                    }
+                    int c = BallPicker.coverage(p.x(), p.y(), tx, ty, balls.get(i).x, balls.get(i).y);
+                    assertTrue(String.format(Locale.US, "ball (%.1f, %.1f) bumped at (%.1f, %.1f)", balls.get(i).x,
+                            balls.get(i).y, p.x(), p.y()), c != BallPicker.HIT);
+                    taken[i] = c == BallPicker.COVERED;
+                }
+            }
+        }
+        int n = 0;
+        for (boolean b : taken) {
+            n += b ? 1 : 0;
+        }
+        assertEquals("covered() vs the samples", n, plan.covered().size());
+    }
+
+    @Test
+    public void twoPairsFarApartSidewaysAreAllTakenInTwoStages() {
+        assertEquals(2, BallPicker.route(PAIRS_START, pairs(), Alliance.BLUE, 4).covered().size());
+        BallPlan plan = BallPicker.plan(PAIRS_START, pairs(), Alliance.BLUE, 4);
+        System.out.printf(Locale.US, "BallPicker: pairs plan %d stage(s), takes %d, cost %.1f%n", plan.stageCount(),
+                plan.covered().size(), plan.cost());
+        assertEquals(4, plan.covered().size());
+        assertEquals(2, plan.stageCount());
+        assertPlanNoBumps(plan, pairs());
+    }
+
+    @Test
+    public void aBallBesideTheStartOfAColumnGetsASecondStage() {
+        Pose start = new Pose(110, 30, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(110, 46), ball(110, 56), ball(110, 66), ball(122, 40));
+        assertEquals(3, BallPicker.route(start, balls, Alliance.BLUE, 4).covered().size());
+        BallPlan plan = BallPicker.plan(start, balls, Alliance.BLUE, 4);
+        assertEquals(4, plan.covered().size());
+        assertEquals(2, plan.stageCount());
+        assertPlanNoBumps(plan, balls);
+    }
+
+    @Test
+    public void aColumnOfFourIsStillOneStage() {
+        Pose start = new Pose(105, 20, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(107, 36), ball(102, 46), ball(108, 56), ball(103, 67));
+        BallPlan plan = BallPicker.plan(start, balls, Alliance.BLUE, 4);
+        assertEquals(4, plan.covered().size());
+        assertEquals(1, plan.stageCount());
+    }
+
+    @Test
+    public void theHopperLimitHoldsAcrossStages() {
+        for (int max = 1; max <= 4; max++) {
+            BallPlan plan = BallPicker.plan(PAIRS_START, pairs(), Alliance.BLUE, max);
+            assertEquals("max " + max, max, plan.covered().size());
+            assertPlanNoBumps(plan, pairs());
+        }
+    }
+
+    @Test
+    public void eachStageStartsWhereTheLastEndedFacingTheSameWay() {
+        BallPlan plan = BallPicker.plan(PAIRS_START, pairs(), Alliance.BLUE, 4);
+        assertEquals(2, plan.stageCount());
+        Pose end = plan.stages().get(0).end();
+        BallCurve second = plan.stages().get(1);
+        assertEquals(end.x(), second.start().x(), 1e-9);
+        assertEquals(end.y(), second.start().y(), 1e-9);
+        assertEquals(0, angleDeg(end.heading(), second.robotHeading()), 1e-6);
+    }
+
+    @Test
+    public void redGetsTheBlueStagesRotated() {
+        BallPlan blue = BallPicker.plan(PAIRS_START, pairs(), Alliance.BLUE, 4);
+        List<FloorBall> mirrored = new ArrayList<>();
+        for (FloorBall b : pairs()) {
+            mirrored.add(ball(Field.SIZE_IN - b.x, Field.SIZE_IN - b.y));
+        }
+        BallPlan red = BallPicker.plan(Field.rotate180(PAIRS_START), mirrored, Alliance.RED, 4);
+        assertEquals(blue.stageCount(), red.stageCount());
+        assertEquals(blue.cost(), red.cost(), 1e-6);
+        for (int s = 0; s < blue.stageCount(); s++) {
+            assertSameRotated(blue.stages().get(s).samples(), red.stages().get(s).samples());
+        }
+    }
+
+    @Test
+    public void planningStagesIsFast() {
+        // The pairs plus four balls scattered over the open floor (found by search): no single curve takes 4, so the
+        // stage search runs over 8 balls (STAGE1_CANDIDATES first stages, each followed by up to MAX_STAGES - 1 more).
+        List<FloorBall> balls = new ArrayList<>(pairs());
+        balls.addAll(balls(ball(117, 54), ball(132, 109), ball(99, 116), ball(132, 75)));
+        long worst = 0;
+        long first = 0;
+        BallPlan plan = null;
+        for (int i = 0; i < 30; i++) {
+            long t0 = System.nanoTime();
+            plan = BallPicker.plan(PAIRS_START, balls, Alliance.BLUE, 4);
+            plan.samples();
+            long dt = System.nanoTime() - t0;
+            if (i == 0) {
+                first = dt;
+            }
+            if (i >= 10) {
+                worst = Math.max(worst, dt);
+            }
+        }
+        System.out.printf(Locale.US, "BallPicker: plan() with stages, 8 balls: first %.2f ms, warm worst %.2f ms,"
+                + " %d stage(s) taking %d%n", first / 1e6, worst / 1e6, plan.stageCount(), plan.covered().size());
+        assertEquals(4, plan.covered().size());
+        assertTrue(BallPicker.route(PAIRS_START, balls, Alliance.BLUE, 4).covered().size() < 4);
+        assertTrue("worst " + worst / 1e6 + " ms", worst < 200e6);
+    }
+
     // ---- where the run ends ----
 
     /** Forward offset of a ball from the curve's end pose (FRONT - END_PAST = the front bumper END_PAST past it). */

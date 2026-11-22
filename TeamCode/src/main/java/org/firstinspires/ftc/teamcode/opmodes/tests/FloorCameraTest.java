@@ -9,10 +9,10 @@ import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.shooter.Turret;
 import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
-import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.BallGeometry;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
+import org.firstinspires.ftc.teamcode.vision.BallPlan;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 import org.firstinspires.ftc.teamcode.vision.LimelightBallFinder;
 
@@ -98,7 +98,7 @@ public class FloorCameraTest extends NextOpMode {
         Pose pose = robot.pose();
         BallFinder finder = robot.balls();
         List<FloorBall> seen = finder.look(pose);
-        BallCurve route = BallPicker.route(pose, seen, robot.alliance(), BallPicker.MAX_BALLS);
+        BallPlan route = BallPicker.plan(pose, seen, robot.alliance(), BallPicker.MAX_BALLS);
         double pitch = suggestedPitch(finder);
         if (gamepad1.xWasPressed() && !Double.isNaN(pitch)) {
             BallGeometry.CAM_PITCH_DOWN_DEG = pitch;
@@ -120,9 +120,8 @@ public class FloorCameraTest extends NextOpMode {
                 BallGeometry.CAM_PITCH_DOWN_DEG, CAL_BUMPER_TO_BALL_IN, Double.isNaN(pitch) ? "no ball straight ahead"
                         : String.format(Locale.US, "%.2f deg", pitch)));
         tele.add("balls (merged)", seen.size());
-        tele.add("route", "takes " + route.covered().size() + " with " + route.aimCount() + " aim(s)"
-                + (route.startTurn() ? " (turn first)" : ""));
-        FloorPickupTest.drawPlan(seen, route.covered(), route.samples());
+        tele.add("route", "takes " + route.covered().size() + " with " + route.stageCount() + " path(s)");
+        FloorPickupTest.drawPlan(seen, route.covered(), route.stages());
         tele.add("pose", String.format(Locale.US, "%.1f, %.1f", pose.x(), pose.y()));
         tele.line("Tape a ball at a known spot and compare its field position.");
         FieldDrawing.robot(pose);

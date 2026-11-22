@@ -12,6 +12,8 @@ import org.firstinspires.ftc.teamcode.autos.MainAuto;
 import org.firstinspires.ftc.teamcode.autos.StepMarks;
 import org.firstinspires.ftc.teamcode.commands.FloorCommands;
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.vision.BallCurve;
+import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.FakeBallFinder;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 
@@ -36,6 +38,10 @@ public class FloorPickupSim extends NextOpModeSim {
     public static final String COVERED_KEY = "biobuzz.sim.floor.covered";
     /** int[] {scan looks, merged balls seen}. */
     public static final String SCAN_KEY = "biobuzz.sim.floor.scan";
+    /** int[]: aim points per stage. */
+    public static final String STAGES_KEY = "biobuzz.sim.floor.stages";
+    /** double[][]: the balls the last stage takes (x, y). */
+    public static final String LAST_COVERED_KEY = "biobuzz.sim.floor.lastcovered";
     /** x, y, heading (rad). */
     public static final double[] START = {110, 30, Math.PI / 2};
     /** Three blue-half balls in the camera view from START, one on red's half (never in view here). */
@@ -84,6 +90,29 @@ public class FloorPickupSim extends NextOpModeSim {
         }
     }
 
+    /**
+     * Two pairs far apart sideways: one pair in the camera view at the start heading, the other found by the scan's
+     * right look. No single safe curve takes all four (it takes one pair), so the plan has two stages.
+     */
+    public static class Stages extends FloorPickupSim {
+        public static final double[] START = {115, 20, Math.PI / 2};
+        public static final double[][] BALLS = {{105, 50}, {105, 58}, {128, 40}, {128, 48}, {60, 30}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, true);
+        }
+    }
+
+    /** Stages with BallPicker.practice on (no virtual field), as Floor Pickup Test on practice tiles. */
+    public static final class PracticeStages extends Stages {
+        @Override
+        protected NextOpMode create(Robot robot) {
+            BallPicker.practice = true;
+            return new Auto(robot, START, BALLS, true);
+        }
+    }
+
     @Override
     protected NextOpMode create(Robot robot) {
         return new Auto(robot, START, BALLS, true);
@@ -119,6 +148,19 @@ public class FloorPickupSim extends NextOpModeSim {
 
         private static void reportPlan() {
             OpMode.blackboard.put(ROUTE_KEY, toArray(FloorCommands.lastRoute()));
+            List<BallCurve> stages = FloorCommands.lastStages();
+            int[] aimsPerStage = new int[stages.size()];
+            for (int i = 0; i < aimsPerStage.length; i++) {
+                aimsPerStage[i] = stages.get(i).aimCount();
+            }
+            OpMode.blackboard.put(STAGES_KEY, aimsPerStage);
+            List<FloorBall> lastTaken = stages.isEmpty() ? java.util.Collections.<FloorBall>emptyList()
+                    : stages.get(stages.size() - 1).covered();
+            double[][] last = new double[lastTaken.size()][];
+            for (int i = 0; i < last.length; i++) {
+                last[i] = new double[] {lastTaken.get(i).x, lastTaken.get(i).y};
+            }
+            OpMode.blackboard.put(LAST_COVERED_KEY, last);
             List<FloorBall> covered = FloorCommands.lastCovered();
             double[][] taken = new double[covered.size()][];
             for (int i = 0; i < taken.length; i++) {

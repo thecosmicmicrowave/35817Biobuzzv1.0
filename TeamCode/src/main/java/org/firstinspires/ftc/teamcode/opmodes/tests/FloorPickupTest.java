@@ -14,6 +14,7 @@ import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
+import org.firstinspires.ftc.teamcode.vision.BallPlan;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 import org.firstinspires.ftc.teamcode.vision.LimelightBallFinder;
 
@@ -58,6 +59,8 @@ public class FloorPickupTest extends NextOpMode {
     /** Balls the plan sweeps into the intake. */
     private static final String COVERED_COLOR = "#4CAF50";
     private static final String ROUTE_COLOR = "#2196F3";
+    /** Stage 2 and later. */
+    private static final String STAGE2_COLOR = "#E040FB";
     /** The intake opening's edges along the curve. */
     private static final String SWATH_COLOR = "#90CAF9";
     private static final int DRAW_EVERY = 4;
@@ -70,7 +73,7 @@ public class FloorPickupTest extends NextOpMode {
     private long runEndMs;
     private boolean wasRunning;
     private List<FloorBall> previewSeen = Collections.emptyList();
-    private BallCurve previewCurve = BallCurve.EMPTY;
+    private BallPlan previewCurve = BallPlan.EMPTY;
     private double previewPlanMs;
     private List<String> previewReasons = Collections.emptyList();
 
@@ -164,29 +167,36 @@ public class FloorPickupTest extends NextOpMode {
         BallFinder finder = robot.balls();
         previewSeen = finder.look(pose);
         long t0 = System.nanoTime();
-        previewCurve = BallPicker.route(pose, previewSeen, robot.alliance(), MAX_BALLS);
+        previewCurve = BallPicker.plan(pose, previewSeen, robot.alliance(), MAX_BALLS);
         previewCurve.samples();
         previewPlanMs = (System.nanoTime() - t0) / 1e6;
-        previewReasons = BallPicker.whyNot(pose, previewSeen, robot.alliance(), MAX_BALLS, previewCurve);
+        previewReasons = BallPicker.whyNot(pose, previewSeen, robot.alliance(), MAX_BALLS, previewCurve.covered());
     }
 
     /**
      * Seen balls (yellow), the ones the plan takes (green, over them), the curve (blue) and the intake opening's edges
      * at the front bumper along it (light blue). Every DRAW_EVERY-th sample and the end: a few dozen lines a frame.
      */
-    static void drawPlan(List<FloorBall> seen, List<FloorBall> covered, List<Pose> curve) {
+    static void drawPlan(List<FloorBall> seen, List<FloorBall> covered, List<BallCurve> stages) {
         for (FloorBall ball : seen) {
             FieldDrawing.circle(ball.x, ball.y, BALL_DRAW_RADIUS_IN, BALL_COLOR);
         }
         for (FloorBall ball : covered) {
             FieldDrawing.circle(ball.x, ball.y, BALL_DRAW_RADIUS_IN, COVERED_COLOR);
         }
+        for (int s = 0; s < stages.size(); s++) {
+            drawCurve(stages.get(s).samples(), s == 0 ? ROUTE_COLOR : STAGE2_COLOR);
+        }
+    }
+
+    /** One stage's curve and its intake swath edges, every DRAW_EVERY-th sample and the end. */
+    private static void drawCurve(List<Pose> curve, String color) {
         double half = BallPicker.INTAKE_WIDTH_IN / 2;
         for (int i = 0; i + 1 < curve.size(); i += DRAW_EVERY) {
             int j = Math.min(i + DRAW_EVERY, curve.size() - 1);
             Pose a = curve.get(i);
             Pose b = curve.get(j);
-            FieldDrawing.line(a.x(), a.y(), b.x(), b.y(), ROUTE_COLOR);
+            FieldDrawing.line(a.x(), a.y(), b.x(), b.y(), color);
             for (int side = -1; side <= 1; side += 2) {
                 FieldDrawing.line(edgeX(a, side * half), edgeY(a, side * half), edgeX(b, side * half),
                         edgeY(b, side * half), SWATH_COLOR);
@@ -229,7 +239,7 @@ public class FloorPickupTest extends NextOpMode {
         }
         if (run != null) {
             long end = running ? System.currentTimeMillis() : runEndMs;
-            tele.add("last run", String.format(Locale.US, "%.1f s, %d look(s) saw %d, takes %d with %d aim(s),"
+            tele.add("last run", String.format(Locale.US, "%.1f s, %d look(s) saw %d, takes %d with %d path(s),"
                     + " planned in %.1f ms", (end - runStartMs) / 1000.0, FloorCommands.lastScanLooks(),
                     FloorCommands.lastSeen().size(), FloorCommands.lastCovered().size(),
                     FloorCommands.lastRoute().size(), FloorCommands.lastPlanMs()));
@@ -242,8 +252,7 @@ public class FloorPickupTest extends NextOpMode {
         }
         if (!running) {
             tele.add("preview", "saw " + previewSeen.size() + ", takes " + previewCurve.covered().size()
-                    + " with " + previewCurve.aimCount() + " aim(s)"
-                    + (previewCurve.startTurn() ? " (turn first)" : "")
+                    + " with " + previewCurve.stageCount() + " path(s)"
                     + String.format(Locale.US, ", plan %.1f ms", previewPlanMs));
             showReasons(previewSeen, previewReasons);
             if (finder instanceof LimelightBallFinder) {
@@ -258,7 +267,7 @@ public class FloorPickupTest extends NextOpMode {
 
         drawPlan(running ? FloorCommands.lastSeen() : previewSeen,
                 running ? FloorCommands.lastCovered() : previewCurve.covered(),
-                running ? FloorCommands.lastPathPoints() : previewCurve.samples());
+                running ? FloorCommands.lastStages() : previewCurve.stages());
         FieldDrawing.robot(pose);
         tele.endFrame();
     }

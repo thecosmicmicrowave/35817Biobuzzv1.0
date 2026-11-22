@@ -16,6 +16,7 @@ import com.pedropathing.paths.Piecewise;
 import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
+import org.firstinspires.ftc.teamcode.vision.BallPlan;
 import org.firstinspires.ftc.teamcode.vision.FakeBallFinder;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 import org.junit.After;
@@ -72,7 +73,7 @@ public class FloorCommandsTest {
 
     @Test
     public void anEmptyCurveEndsAtOnce() {
-        Command none = FloorCommands.drive(null, BallCurve.EMPTY);
+        Command none = FloorCommands.drive(null, BallPlan.EMPTY);
         none.schedule();
         Scheduler.execute();
         assertFalse(Scheduler.isScheduled(none));
@@ -83,7 +84,7 @@ public class FloorCommandsTest {
         Pose start = new Pose(110, 30, 0);
         FakeBallFinder finder = new FakeBallFinder();
         finder.balls.add(new FloorBall(122, 30));
-        BallCurve curve = FloorCommands.plan(start, finder, Alliance.BLUE, 4);
+        BallPlan curve = FloorCommands.plan(start, finder, Alliance.BLUE, 4);
         assertFalse(curve.isEmpty());
         assertSame(start, finder.lastPose);
         assertEquals(1, FloorCommands.lastSeen().size());
@@ -161,6 +162,19 @@ public class FloorCommandsTest {
         assertEquals(2, FloorCommands.lastReasons().size());
         assertEquals("", FloorCommands.lastReasons().get(0));
         assertEquals(BallPicker.WHY_OTHER_HALF, FloorCommands.lastReasons().get(1));
+    }
+
+    @Test
+    public void planRecordsEveryStage() {
+        FakeBallFinder finder = new FakeBallFinder();
+        finder.balls.add(new FloorBall(105, 50));
+        finder.balls.add(new FloorBall(105, 58));
+        finder.balls.add(new FloorBall(128, 40));
+        finder.balls.add(new FloorBall(128, 48));
+        BallPlan plan = FloorCommands.plan(new Pose(115, 20, Math.PI / 2), finder, Alliance.BLUE, 4);
+        assertEquals(2, plan.stageCount());
+        assertEquals(plan.stages(), FloorCommands.lastStages());
+        assertEquals(4, FloorCommands.lastCovered().size());
     }
 
     @Test
