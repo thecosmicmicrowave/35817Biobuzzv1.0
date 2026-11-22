@@ -103,12 +103,12 @@ public class Intake implements Mechanism {
 
 
     /** Last stage 1 power asked for, before the sign (tests). */
-    double stage1Power() {
+    public double stage1Power() {
         return stage1Power;
     }
 
     /** Last stage 2 power asked for, before the sign (tests). */
-    double stage2Power() {
+    public double stage2Power() {
         return stage2Power;
     }
 
