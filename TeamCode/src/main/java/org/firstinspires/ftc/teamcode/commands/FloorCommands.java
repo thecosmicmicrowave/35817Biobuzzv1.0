@@ -34,7 +34,7 @@ import java.util.List;
 public final class FloorCommands {
 
     /** Drive power cap while picking up, percent. */
-    public static double PICKUP_PCT = 85;
+    public static double PICKUP_PCT = 100;
     /** Keep intaking this long after the run past the last ball. */
     public static double AFTER_MS = 250;
     /** Looks only start once the robot is slower than this (in/s)... */

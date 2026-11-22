@@ -57,7 +57,7 @@ public final class BallPicker {
     /** Score: inches of curve one radian of heading change is worth. */
     public static double TURN_COST_IN_PER_RAD = 12;
     /** Tightest turn radius allowed anywhere on the curve: the real heading lags in tighter bends. */
-    public static double MIN_RADIUS_IN = 8;
+    public static double MIN_RADIUS_IN = 12;
     /** Intake opening width. A ball is taken when it passes the front bumper wholly inside the opening. */
     public static double INTAKE_WIDTH_IN = 12.75;
     /** Let a ball overhang the opening edge by this much and still count as taken (0 = the whole ball inside). */
