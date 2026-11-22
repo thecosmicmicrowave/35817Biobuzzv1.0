@@ -1,8 +1,13 @@
 package org.firstinspires.ftc.teamcode.commands;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.pedropathing.ivy.Command;
+import com.pedropathing.ivy.Scheduler;
+
+import org.firstinspires.ftc.teamcode.intake.Intake;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -149,5 +154,64 @@ public class FeedGateTest {
         assertFalse(gate.volleyDone());
         nowNanos = volleyStart + 5000 * MS;
         assertTrue(gate.volleyDone());
+    }
+
+    @Test
+    public void elapsedCountsFromTheReset() {
+        nowNanos = 1000 * MS + 1234 * MS;
+        assertEquals(1234, gate.elapsedMs(), 1e-9);
+        gate.reset();
+        assertEquals(0, gate.elapsedMs(), 1e-9);
+    }
+
+    /** volleyFor: the volley's gate, but it runs for its whole time (past VOLLEY_FEED_MS), then the stages stop. */
+    @Test
+    public void volleyForFeedsPastTheVolleyFeedTimeAndEndsAtItsOwnTime() {
+        Scheduler.reset();
+        try {
+            Intake intake = new Intake();
+            ShootCommands.GATE_PER_BALL = false;
+            ShootCommands.VOLLEY_FEED_MS = 1000;
+            ready = true;
+            Command shoot = ShootCommands.volleyFor(intake, gate, 2500);
+            nowNanos = 1000 * MS;
+            shoot.schedule();
+            for (long ms = 0; ms <= 2400; ms += 100) {
+                nowNanos = 1000 * MS + ms * MS;
+                Scheduler.execute();
+            }
+            assertTrue("still shooting at 2.4 s, past VOLLEY_FEED_MS", Scheduler.isScheduled(shoot));
+            assertEquals(Intake.STAGE1_FEED_POWER, intake.stage1Power(), 1e-9);
+            assertEquals(Intake.STAGE2_FEED_POWER, intake.stage2Power(), 1e-9);
+            for (long ms = 2500; ms <= 2800; ms += 100) {
+                nowNanos = 1000 * MS + ms * MS;
+                Scheduler.execute();
+            }
+            assertFalse("done after 2.5 s", Scheduler.isScheduled(shoot));
+            assertEquals(0, intake.stage1Power(), 1e-9);
+            assertEquals(0, intake.stage2Power(), 1e-9);
+        } finally {
+            Scheduler.reset();
+        }
+    }
+
+    @Test
+    public void volleyForWaitsForReadyLikeAVolley() {
+        Scheduler.reset();
+        try {
+            Intake intake = new Intake();
+            Command shoot = ShootCommands.volleyFor(intake, gate, 2500);
+            shoot.schedule();
+            nowNanos = 1000 * MS + 100 * MS;
+            Scheduler.execute();
+            Scheduler.execute();
+            assertEquals("not ready = stages off", 0, intake.stage1Power(), 1e-9);
+            ready = true;
+            nowNanos = 1000 * MS + 200 * MS;
+            Scheduler.execute();
+            assertEquals(Intake.STAGE1_FEED_POWER, intake.stage1Power(), 1e-9);
+        } finally {
+            Scheduler.reset();
+        }
     }
 }

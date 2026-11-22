@@ -32,4 +32,15 @@ public final class TipCommands {
     public static Command waitUntilTippedThen(HiveWatcher hive, double timeoutMs, Command then, Command otherwise) {
         return sequential(waitUntilTipped(hive, timeoutMs), ifTipped(hive, then, otherwise));
     }
+
+    /**
+     * Waits up to timeoutMs for the hive to read want, leaving as soon as it does, then runs then (it reads want) or
+     * otherwise (timed out; UNKNOWN never counts as want).
+     */
+    public static Command waitForStateThen(HiveWatcher hive, HiveState want, double timeoutMs, Command then,
+                                           Command otherwise) {
+        return sequential(
+                Commands.waitUntil(() -> hive.state() == want).raceWith(Commands.waitMs(timeoutMs)),
+                Commands.conditional(() -> hive.state() == want, then, otherwise));
+    }
 }

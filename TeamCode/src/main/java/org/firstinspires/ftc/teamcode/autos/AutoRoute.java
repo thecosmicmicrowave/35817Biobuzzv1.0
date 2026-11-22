@@ -8,23 +8,29 @@ import org.firstinspires.ftc.teamcode.paths.RedAutoPaths;
 /** Paths MainAuto2Tip uses. */
 public interface AutoRoute {
 
-    Path intakeflower();
+    Path intakegarden();
 
-    Path gardenhiveBshoot();
+    Path gardencheckpass();
 
-    Path hiveBshootflower1();
+    Path hivebshoot();
 
-    Path flower1hiveBshootcheck();
+    Path flowerintake();
 
-    Path hiveBshootcheckflower2prep();
+    Path hivebcheck();
 
-    Path flower2prepflower2();
+    Path flower2prep();
 
-    Path flower2hiveAshoot();
+    Path flowertake();
 
-    Path hiveAshootparkprep();
+    /** Made B (the check read A up). */
+    Path hiveashoot();
 
-    Path parkpreppark();
+    Path parkmade();
+
+    /** Missed B. */
+    Path hivebreshoot();
+
+    Path parkmissed();
 
     final class Red extends RedAutoPaths implements AutoRoute {
     }

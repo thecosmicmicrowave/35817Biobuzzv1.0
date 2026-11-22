@@ -9,9 +9,12 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.shooter.Flywheel;
+import org.firstinspires.ftc.teamcode.vision.FakeHiveWatcher;
+import org.firstinspires.ftc.teamcode.vision.HiveState;
 
 import java.lang.reflect.Field;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 import dev.nextftc.hardware.RobotController;
 import dev.nextftc.robot.opmode.NextOpMode;
@@ -36,6 +39,14 @@ public abstract class NextOpModeSim extends LinearOpMode {
      */
     public static final String BELIEF_SINK_KEY = "biobuzz.sim.belief";
 
+    /**
+     * Where a sim run scripts the hive: a {@code java.util.function.Supplier<String>} in OpMode.blackboard under this
+     * key, giving a HiveState name (a JDK type, for the same reason as BELIEF_SINK_KEY). With one, the robot's hive
+     * watcher is a FakeHiveWatcher reading it every time it is asked, in place of the camera the auto opened (none in
+     * the sim). Without one, the auto keeps what it opened.
+     */
+    public static final String HIVE_KEY = "biobuzz.sim.hive";
+
     /** The NextOpMode under test, built on this run's robot (BoundNextOpMode's constructor function). */
     protected abstract NextOpMode create(Robot robot);
 
@@ -53,6 +64,7 @@ public abstract class NextOpModeSim extends LinearOpMode {
         NextOpMode opMode = null;
         try {
             opMode = create(robot);
+            useScriptedHive(robot);
 
             for (OpModeHook hook : opMode.getHooks$robot_release()) {
                 hook.afterConstruction();
@@ -106,6 +118,22 @@ public abstract class NextOpModeSim extends LinearOpMode {
             NextOpMode.Companion.setActiveTelemetry$robot_release(null);
             NextOpMode.Companion.setActiveHardwareMap$robot_release(null);
         }
+    }
+
+    /** Not in BoundNextOpMode: the scripted hive (HIVE_KEY), if the run gives one, after the OpMode's own setup. */
+    @SuppressWarnings("unchecked")
+    private static void useScriptedHive(Robot robot) {
+        Object script = OpMode.blackboard.get(HIVE_KEY);
+        if (!(script instanceof Supplier)) {
+            return;
+        }
+        final Supplier<String> scripted = (Supplier<String>) script;
+        robot.useHive(new FakeHiveWatcher() {
+            @Override
+            public HiveState state() {
+                return HiveState.valueOf(scripted.get());
+            }
+        });
     }
 
     /**

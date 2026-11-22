@@ -91,6 +91,70 @@ public class TipCommandsTest {
     }
 
     @Test
+    public void waitForStateThenTakesThenAsSoonAsTheStateReadsWant() {
+        hive.state = HiveState.B_UP;
+        Command check = TipCommands.waitForStateThen(hive, HiveState.A_UP, 60_000, mark("then"), mark("else"));
+        check.schedule();
+        Scheduler.execute();
+        Scheduler.execute();
+        assertEquals("still waiting", "", ran.toString());
+        hive.state = HiveState.A_UP;
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+        assertEquals("then", ran.toString());
+        assertFalse(Scheduler.isScheduled(check));
+    }
+
+    @Test
+    public void waitForStateThenAlreadyThereTakesThen() {
+        hive.state = HiveState.A_UP;
+        TipCommands.waitForStateThen(hive, HiveState.A_UP, 60_000, mark("then"), mark("else")).schedule();
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+        assertEquals("then", ran.toString());
+    }
+
+    @Test
+    public void waitForStateThenTakesOtherwiseAtTheTimeout() throws InterruptedException {
+        hive.state = HiveState.B_UP;
+        Command check = TipCommands.waitForStateThen(hive, HiveState.A_UP, 5, mark("then"), mark("else"));
+        check.schedule();
+        Scheduler.execute();
+        Thread.sleep(20);
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+        assertEquals("else", ran.toString());
+        assertFalse(Scheduler.isScheduled(check));
+    }
+
+    @Test
+    public void waitForStateThenUnknownCountsAsOtherwise() throws InterruptedException {
+        hive.state = HiveState.UNKNOWN;
+        TipCommands.waitForStateThen(hive, HiveState.A_UP, 5, mark("then"), mark("else")).schedule();
+        Scheduler.execute();
+        Thread.sleep(20);
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+        assertEquals("unknown = otherwise", "else", ran.toString());
+    }
+
+    @Test
+    public void waitForStateThenWorksForBUpToo() {
+        hive.state = HiveState.A_UP;
+        TipCommands.waitForStateThen(hive, HiveState.B_UP, 60_000, mark("then"), mark("else")).schedule();
+        Scheduler.execute();
+        hive.state = HiveState.B_UP;
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+        assertEquals("then", ran.toString());
+    }
+
+    @Test
     public void waitThenBranchTakesThenOnATip() {
         TipCommands.waitUntilTippedThen(hive, 60_000, mark("then"), mark("else")).schedule();
         Scheduler.execute();

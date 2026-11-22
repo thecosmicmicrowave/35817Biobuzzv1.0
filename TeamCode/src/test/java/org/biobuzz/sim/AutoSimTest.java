@@ -32,15 +32,18 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 /**
  * The real 2 Tip auto (BlueAuto2Tip / RedAuto2Tip: MainAuto2Tip, MainAuto, Robot, Pedro, Ivy, NextFTC) in SimLoop,
- * checked on the plant's true pose. Each alliance runs twice; each run must get from INIT to STOP without an exception
+ * checked on the plant's true pose. Each alliance runs made B (the scripted hive reads A up once check-b starts) and
+ * missed B (B up throughout: the check times out), each scenario twice; each run must get from INIT to STOP without an exception
  * (an OpModeException fails the test), mark every routine step in order (StepMarks) and reach routine-end before 30 s
  * of active time, keep every footprint corner inside the walls (0.5 in tolerance) and off the hive frame on every tick,
  * and end within 2 in and 2 deg of the route's park pose. A report (step times, volleys and the cell each aims at, the
@@ -59,15 +62,29 @@ import java.util.function.BiConsumer;
  */
 public class AutoSimTest {
 
-    /** MainAuto2Tip's steps in routine order: the ids its StepMarks send. */
-    static final List<String> STEP_IDS = Arrays.asList(
-            "preload-volley", "intakeflower", "garden-intake", "gardenhiveBshoot", "volley-B1+turn",
-            "flower-deploy", "hiveBshootflower1", "flower1-intake", "flower1hiveBshootcheck", "volley-B2",
-            "hiveBshootcheckflower2prep", "flower2prepflower2", "flower2-intake", "flower-stow", "flower2hiveAshoot",
-            "volley-B3", "hiveAshootparkprep", "parkpreppark");
-    /** The steps that fire a volley. */
-    static final List<String> VOLLEY_IDS = Arrays.asList("preload-volley", "volley-B1+turn", "volley-B2", "volley-B3");
-    static final String PARK_STEP = "parkpreppark";
+    /** MainAuto2Tip's steps in routine order up to the branch: the ids its StepMarks send. */
+    static final List<String> COMMON_STEP_IDS = Arrays.asList(
+            "preload-volley", "intakegarden", "garden-intake", "hivebshoot", "gardenvolley", "flower-deploy",
+            "flowerintake", "hivebcheck", "check-b", "flower2prep", "flowertake", "flower2-intake", "flower-stow");
+    /** The made-B branch (the check read A up), then the missed-B branch. */
+    static final List<String> MADE_STEP_IDS = Arrays.asList("made-b", "hiveashoot", "hiveavolley", "parkmade");
+    static final List<String> MISSED_STEP_IDS = Arrays.asList("missed-b", "hivebreshoot", "hivebrevolley",
+            "parkmissed");
+    /** The steps that shoot (flowerintake shoots the whole drive); a run reports the ones it ran. */
+    static final List<String> VOLLEY_IDS = Arrays.asList("preload-volley", "gardenvolley", "flowerintake",
+            "hiveavolley", "hivebrevolley");
+    static final String CHECK_STEP = "check-b";
+
+    /** One branch's steps in routine order. */
+    static List<String> stepIds(boolean made) {
+        List<String> ids = new ArrayList<>(COMMON_STEP_IDS);
+        ids.addAll(made ? MADE_STEP_IDS : MISSED_STEP_IDS);
+        return ids;
+    }
+
+    static String parkStep(boolean made) {
+        return made ? "parkmade" : "parkmissed";
+    }
 
     /** The auto period. A run's last ACTIVE tick is at 29.98 s of active time: any routine-end is before it. */
     static final double AUTO_S = 30.0;
@@ -97,10 +114,10 @@ public class AutoSimTest {
     @Before
     public void setUp() {
         savedFrame = new double[] {Field.FRAME_MIN_X, Field.FRAME_MAX_X, Field.FRAME_MIN_Y, Field.FRAME_MAX_Y};
-        Field.FRAME_MIN_X = 52.5;
-        Field.FRAME_MAX_X = 91.5;
-        Field.FRAME_MIN_Y = 47.3;
-        Field.FRAME_MAX_Y = 96.7;
+        Field.FRAME_MIN_X = 52.5 - (144 - Field.SIZE_IN) / 2;
+        Field.FRAME_MAX_X = 91.5 - (144 - Field.SIZE_IN) / 2;
+        Field.FRAME_MIN_Y = 47.3 - (144 - Field.SIZE_IN) / 2;
+        Field.FRAME_MAX_Y = 96.7 - (144 - Field.SIZE_IN) / 2;
     }
 
     @After
@@ -111,23 +128,39 @@ public class AutoSimTest {
         Field.FRAME_MAX_Y = savedFrame[3];
     }
 
+    /** The hive reads A up once the check starts: B made, the made branch runs. */
     @Test
-    public void blue2TipFinishesInTimeOffTheWallsAndTheHiveFrame() throws IOException {
-        check("Blue 2 Tip", Alliance.BLUE, BlueAuto2TipSim.class, new AutoRoute.Blue(), "blue-2-tip.rlog");
+    public void blue2TipMadeBFinishesInTimeOffTheWallsAndTheHiveFrame() throws IOException {
+        check("Blue 2 Tip, made B", Alliance.BLUE, BlueAuto2TipSim.class, new AutoRoute.Blue(),
+                "blue-2-tip-made.rlog", true);
+    }
+
+    /** The hive never tips back (B up throughout): the check times out, the missed branch runs. */
+    @Test
+    public void blue2TipMissedBFinishesInTimeOffTheWallsAndTheHiveFrame() throws IOException {
+        check("Blue 2 Tip, missed B", Alliance.BLUE, BlueAuto2TipSim.class, new AutoRoute.Blue(),
+                "blue-2-tip-missed.rlog", false);
     }
 
     @Test
-    public void red2TipFinishesInTimeOffTheWallsAndTheHiveFrame() throws IOException {
-        check("Red 2 Tip", Alliance.RED, RedAuto2TipSim.class, new AutoRoute.Red(), "red-2-tip.rlog");
+    public void red2TipMadeBFinishesInTimeOffTheWallsAndTheHiveFrame() throws IOException {
+        check("Red 2 Tip, made B", Alliance.RED, RedAuto2TipSim.class, new AutoRoute.Red(),
+                "red-2-tip-made.rlog", true);
+    }
+
+    @Test
+    public void red2TipMissedBFinishesInTimeOffTheWallsAndTheHiveFrame() throws IOException {
+        check("Red 2 Tip, missed B", Alliance.RED, RedAuto2TipSim.class, new AutoRoute.Red(),
+                "red-2-tip-missed.rlog", false);
     }
 
     private static void check(String name, Alliance alliance, Class<? extends OpMode> adapter, AutoRoute route,
-                              String logName) throws IOException {
-        Pose park = route.parkpreppark().endPose();
+                              String logName, boolean made) throws IOException {
+        Pose park = made ? route.parkmade().endPose() : route.parkmissed().endPose();
         Path rlog = Paths.get("build", "sim", logName);
-        Run logged = Run.of(name + ", run 1 (logged)", alliance, adapter, route, rlog);
+        Run logged = Run.of(name + ", run 1 (logged)", alliance, adapter, route, rlog, made);
         logged.printReport(park);
-        Run plain = Run.of(name + ", run 2 (not logged)", alliance, adapter, route, null);
+        Run plain = Run.of(name + ", run 2 (not logged)", alliance, adapter, route, null, made);
         plain.printSummary();
 
         logged.assertChecks(park);
@@ -242,8 +275,11 @@ public class AutoSimTest {
 
         final String name;
         final Alliance alliance;
+        /** True = the hive reads A up once the check starts (B made); false = B up throughout (missed). */
+        final boolean made;
         /** Where this run is logged for AdvantageScope; null for a run that is not logged. */
         final Path rlog;
+        private boolean checkStarted;
         final BiobuzzSim sim = new BiobuzzSim();
         private final List<Mark> marks = new ArrayList<>();
         private final double[] corners = new double[8];
@@ -261,6 +297,8 @@ public class AutoSimTest {
         private Where closestToWall;
         private Where closestToFrame;
         private int ticksPastWall;
+        /** Ticks past a wall (beyond WALL_TOLERANCE_IN) by the step they were in, so one known spot hides no other. */
+        private final Map<String, Integer> ticksPastWallByStep = new LinkedHashMap<>();
         private int ticksOnFrame;
         OpModeRunResult result;
         double wallClockS;
@@ -271,10 +309,16 @@ public class AutoSimTest {
         /** The flywheel model's speed at the end of the run, RPM. */
         double flywheelRpm;
 
-        private Run(String name, Alliance alliance, Path rlog) {
+        private Run(String name, Alliance alliance, Path rlog, boolean made) {
             this.name = name;
             this.alliance = alliance;
             this.rlog = rlog;
+            this.made = made;
+        }
+
+        /** The sim's hive (NextOpModeSim.HIVE_KEY): B up (stage 1 tipped A), then A up from the check if made. */
+        synchronized String hiveState() {
+            return made && checkStarted ? "A_UP" : "B_UP";
         }
 
         /**
@@ -283,8 +327,9 @@ public class AutoSimTest {
          * is logged there for AdvantageScope (OpModeRunner.runLogged), with this run as the belief sink too; without
          * one it runs unlogged, with no belief sink.
          */
-        static Run of(String name, Alliance alliance, Class<? extends OpMode> adapter, Object export, Path rlog) {
-            final Run run = new Run(name, alliance, rlog);
+        static Run of(String name, Alliance alliance, Class<? extends OpMode> adapter, Object export, Path rlog,
+                      boolean made) {
+            final Run run = new Run(name, alliance, rlog, made);
             run.sim.placeAtStartOf(export);
             if (rlog != null) {
                 try {
@@ -296,6 +341,8 @@ public class AutoSimTest {
             Object savedSteps = swapIn(StepMarks.SINK_KEY, run);
             BiConsumer<double[], String> beliefSink = run::onBelief;
             Object savedBelief = swapIn(NextOpModeSim.BELIEF_SINK_KEY, rlog != null ? beliefSink : null);
+            Supplier<String> hive = run::hiveState;
+            Object savedHive = swapIn(NextOpModeSim.HIVE_KEY, hive);
             long startNanos = System.nanoTime();
             try {
                 OpModeRunner runner = run.sim.runner(adapter, dt -> run.afterStep())
@@ -304,6 +351,7 @@ public class AutoSimTest {
             } finally {
                 putBack(StepMarks.SINK_KEY, savedSteps);
                 putBack(NextOpModeSim.BELIEF_SINK_KEY, savedBelief);
+                putBack(NextOpModeSim.HIVE_KEY, savedHive);
             }
             run.wallClockS = (System.nanoTime() - startNanos) / 1e9;
             run.x = run.sim.pedroX();
@@ -335,6 +383,9 @@ public class AutoSimTest {
                 step = AFTER_ROUTINE_END;
             } else if (StepMarks.START.equals(event)) {
                 step = id;
+                if (CHECK_STEP.equals(id)) {
+                    checkStarted = true;
+                }
             }
         }
 
@@ -365,6 +416,8 @@ public class AutoSimTest {
                     Math.max(Field.FRAME_MIN_Y - maxY, minY - Field.FRAME_MAX_Y));
             if (!Field.insideWalls(px, py, ph, -WALL_TOLERANCE_IN)) {
                 ticksPastWall++;
+                Integer seen = ticksPastWallByStep.get(step);
+                ticksPastWallByStep.put(step, seen == null ? 1 : seen + 1);
             }
             if (!Field.clearOfFrame(px, py, ph, FRAME_MARGIN_IN)) {
                 ticksOnFrame++;
@@ -419,7 +472,7 @@ public class AutoSimTest {
                             + " warnings %s%n", name, wallClockS, result.ticks(), result.finalTimeSeconds(),
                     end != null ? time(end.t) : "never", AUTO_S, result.warnings());
             System.out.printf("  %-28s %7s %7s %7s%n", "step", "start", "end", "took");
-            for (String id : STEP_IDS) {
+            for (String id : stepIds(made)) {
                 Mark start = find(id, StepMarks.START);
                 Mark stop = find(id, StepMarks.END);
                 System.out.printf("  %-28s %7s %7s %7s%n", id, start != null ? time(start.t) : "-",
@@ -433,18 +486,28 @@ public class AutoSimTest {
                         time(volley.end), volley.y, volley.cell);
             }
             printTipOdds(volleys);
-            Mark arrived = find(PARK_STEP, StepMarks.END);
+            Mark checked = find(CHECK_STEP, StepMarks.END);
+            Mark checkStart = find(CHECK_STEP, StepMarks.START);
+            if (checkStart != null) {
+                System.out.printf("  check: %s at plant (%.2f, %.2f, %.1f deg), cell %s by the side rule, took %s s%n",
+                        CHECK_STEP, checkStart.x, checkStart.y, degrees(checkStart.heading),
+                        cellOnSide(alliance, checkStart.y), checked != null ? time(checked.t - checkStart.t) : "-");
+            }
+            String parkStep = parkStep(made);
+            Mark arrived = find(parkStep, StepMarks.END);
             if (arrived != null) {
                 System.out.printf("  park: %s ended at %s s, plant %.2f in and %.1f deg from the park pose"
                                 + " (%.2f, %.2f, %.1f deg); end pose (%.2f, %.2f, %.1f deg)%n",
-                        PARK_STEP, time(arrived.t), Math.hypot(arrived.x - park.x(), arrived.y - park.y()),
+                        parkStep, time(arrived.t), Math.hypot(arrived.x - park.x(), arrived.y - park.y()),
                         degreesOff(arrived.heading, park.heading()), park.x(), park.y(), degrees(park.heading()),
                         x, y, degrees(heading));
             } else {
-                System.out.printf("  park: %s never ended; end pose (%.2f, %.2f, %.1f deg)%n", PARK_STEP, x, y,
+                System.out.printf("  park: %s never ended; end pose (%.2f, %.2f, %.1f deg)%n", parkStep, x, y,
                         degrees(heading));
             }
             System.out.println("  closest to a wall: " + closestToWall);
+            System.out.println("  ticks more than " + WALL_TOLERANCE_IN + " in past a wall, by step: "
+                    + ticksPastWallByStep);
             System.out.println("  closest to the hive frame (bounding box): " + closestToFrame);
             System.out.println("  last telemetry: " + result.telemetry().lastTransmission());
             if (rlog != null) {
@@ -470,7 +533,7 @@ public class AutoSimTest {
             assertTrue(name + ": routine-end at " + time(end.t) + " s, not before " + AUTO_S + " s", end.t < AUTO_S);
 
             List<String> expected = new ArrayList<>();
-            for (String id : STEP_IDS) {
+            for (String id : stepIds(made)) {
                 expected.add(id + " " + StepMarks.START);
                 expected.add(id + " " + StepMarks.END);
             }
@@ -481,8 +544,8 @@ public class AutoSimTest {
             }
             assertEquals(name + ": step marks out of routine order", expected, actual);
 
-            assertEquals(name + ": ticks with a corner more than " + WALL_TOLERANCE_IN + " in past a wall; closest: "
-                    + closestToWall, 0, ticksPastWall);
+            assertEquals(name + ": ticks with a corner more than " + WALL_TOLERANCE_IN + " in past a wall "
+                    + ticksPastWallByStep + "; closest: " + closestToWall, 0, ticksPastWall);
             assertEquals(name + ": ticks on the hive frame; closest: " + closestToFrame, 0, ticksOnFrame);
 
             double offIn = Math.hypot(x - park.x(), y - park.y());

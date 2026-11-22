@@ -5,6 +5,7 @@ import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.commands.Commands;
 
 import org.firstinspires.ftc.teamcode.Robot;
+import org.firstinspires.ftc.teamcode.intake.Intake;
 
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
@@ -29,6 +30,9 @@ public final class ShootCommands {
     /** ...or after this long in total. Worst case with forcing: 2 s first wait + 2 s later pause + 1 s feeding. */
     public static double VOLLEY_TIMEOUT_MS = 5000;
 
+    /** volleyFor's length in the 2 Tip auto's flower 1 drive: shoots extra long for balls still coming in, ms. */
+    public static double LONG_SHOOT_MS = 2500;
+
     private ShootCommands() {
     }
 
@@ -38,6 +42,21 @@ public final class ShootCommands {
         return Commands.instant(gate::reset)
                 .then(robot.intake.feed(gate::feeding).until(gate::volleyDone))
                 .then(robot.intake.stopFeed());
+    }
+
+    /**
+     * A volley's feed gate, but it ends ms after it starts (not after VOLLEY_FEED_MS of feeding), then stages off. The
+     * feed runs both stages, so balls the intake picks up meanwhile go straight to the shooter (auto, while driving).
+     */
+    public static Command volleyFor(Robot robot, double ms) {
+        return volleyFor(robot.intake, new FeedGate(robot), ms);
+    }
+
+    /** volleyFor on this intake and gate (unit tests). */
+    static Command volleyFor(Intake intake, FeedGate gate, double ms) {
+        return Commands.instant(gate::reset)
+                .then(intake.feed(gate::feeding).until(() -> gate.elapsedMs() >= ms))
+                .then(intake.stopFeed());
     }
 
     /**
@@ -102,6 +121,11 @@ public final class ShootCommands {
                 waitStartNanos = now;
             }
             return feeding;
+        }
+
+        /** Time since the last reset, ms. */
+        double elapsedMs() {
+            return (clockNanos.getAsLong() - startNanos) / 1e6;
         }
 
         boolean volleyDone() {
