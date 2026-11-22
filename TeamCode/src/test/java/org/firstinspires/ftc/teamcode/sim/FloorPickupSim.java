@@ -144,6 +144,21 @@ public class FloorPickupSim extends NextOpModeSim {
         }
     }
 
+    /**
+     * The robot report (Fix 7): four balls in a row ahead and a fifth 4 in past the fourth, inside the opening, with
+     * room for 4. Stopping 3 in past the fourth left the fifth in front of the running rollers: it took 5. Starting
+     * 21 in short of the first ball so all five are in the camera's view (a ball under ~10.5 in from the lens is not).
+     */
+    public static final class RowOfFive extends FloorPickupSim {
+        public static final double[] START = {110, 24, Math.PI / 2};
+        public static final double[][] BALLS = {{110, 45}, {110, 53}, {110, 61}, {110, 69}, {111, 73}, {60, 30}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+        }
+    }
+
     /** The main layout (both sides swept, then back) with the camera's latency and frame rate. */
     public static final class MainCamera extends FloorPickupSim {
         @Override

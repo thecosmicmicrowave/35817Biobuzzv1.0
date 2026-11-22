@@ -63,6 +63,29 @@ public final class BallPicker {
     /** Let a ball overhang the opening edge by this much and still count as taken (0 = the whole ball inside). */
     public static double EDGE_GRAB_IN = 0;
 
+    /**
+     * The grab zone: where the robot stops (each stage's end) or turns in place (a stage's start turn) with the intake
+     * running, a ball centre inside the opening (openingHalfWidth) and up to this far ahead of the front bumper is
+     * pulled in too (roller reach + coast at PICKUP_PCT + the AFTER_MS intake). Such balls count as taken: in the
+     * hopper count (a plan may not exceed maxBalls with them) and as covered. The robot has no ball sensors.
+     */
+    public static double GRAB_AHEAD_IN = 6;
+
+    /**
+     * The ball (bx, by) is in the grab zone of the robot at (x, y) facing the unit vector (tx, ty): more than
+     * ROBOT_FRONT_IN and at most ROBOT_FRONT_IN + GRAB_AHEAD_IN ahead of the centre, within openingHalfWidth() of the
+     * centre line (the same lateral rule as coverage()).
+     */
+    public static boolean inGrabZone(double x, double y, double tx, double ty, double bx, double by) {
+        double dx = bx - x;
+        double dy = by - y;
+        double forward = dx * tx + dy * ty;
+        if (forward <= Field.ROBOT_FRONT_IN || forward > Field.ROBOT_FRONT_IN + GRAB_AHEAD_IN) {
+            return false;
+        }
+        return Math.abs(dy * tx - dx * ty) <= openingHalfWidth();
+    }
+
     /** coverage(): the ball is clear of the robot. */
     public static final int CLEAR = 0;
     /** coverage(): the ball is in the intake (front bumper passed over it, wholly inside the opening). */
@@ -103,6 +126,13 @@ public final class BallPicker {
     private static final double MIN_TURN_RAD = Math.toRadians(1);
     /** Scores this close are equal (sampling noise); the chain with fewer aims wins. */
     private static final double TIE_IN = 1e-3;
+    /**
+     * More heading change than this between two samples (at most SAMPLE_IN apart) is a cusp: the curve doubles back
+     * on itself (collinear controls, so the curvature test sees a straight line and passes it). A real cusp flips the
+     * heading about 180 deg in one sample; a MIN_RADIUS_IN bend turns about 5 deg per inch. Found in Fix 7: a chain up
+     * a row then back to a point behind its last aim "reversed in place" through a ball.
+     */
+    private static final double CUSP_RAD = Math.toRadians(90);
     /** The end of a run never comes sooner than this along its last piece. */
     private static final double MIN_END_IN = 0.5;
     /** Longest straight extension past the last aim. */
@@ -256,17 +286,30 @@ public final class BallPicker {
         return best;
     }
 
-    /** Most balls, then fewest stages, then the lowest total score. */
+    /** Most balls, then fewest grab-zone takes (see GRAB_AHEAD_IN), then fewest stages, then the lowest score. */
     private static boolean better(BallPlan a, BallPlan b) {
         int na = a.covered().size();
         int nb = b.covered().size();
         if (na != nb) {
             return na > nb;
         }
+        int ga = grabs(a);
+        int gb = grabs(b);
+        if (ga != gb) {
+            return ga < gb;
+        }
         if (a.stageCount() != b.stageCount()) {
             return a.stageCount() < b.stageCount();
         }
         return a.cost() < b.cost() - TIE_IN;
+    }
+
+    private static int grabs(BallPlan plan) {
+        int n = 0;
+        for (BallCurve s : plan.stages()) {
+            n += s.grabbed().size();
+        }
+        return n;
     }
 
     /** These balls less the taken ones. */
@@ -300,13 +343,18 @@ public final class BallPicker {
             return out;
         }
         out.add(build(robot, ordered(aims, best), planner.bestTurn, planner.bestCut, planner.bestExt,
-                planner.bestScore, planner.balls(planner.bestCover)));
+                planner.bestScore, planner.balls(planner.bestCover), planner.balls(planner.bestGrab)));
         if (k > 1) {
             List<Planner.Chain> chains = new ArrayList<>(planner.chains.values());
             Collections.sort(chains, new Comparator<Planner.Chain>() {
                 @Override
                 public int compare(Planner.Chain a, Planner.Chain b) {
-                    return a.count != b.count ? Integer.compare(b.count, a.count) : Double.compare(a.score, b.score);
+                    if (a.count != b.count) {
+                        return Integer.compare(b.count, a.count);
+                    }
+                    int ga = Long.bitCount(a.grab);
+                    int gb = Long.bitCount(b.grab);
+                    return ga != gb ? Integer.compare(ga, gb) : Double.compare(a.score, b.score);
                 }
             });
             for (Planner.Chain c : chains) {
@@ -316,7 +364,8 @@ public final class BallPicker {
                 if (c.cover == planner.bestCover) {
                     continue;
                 }
-                out.add(build(robot, ordered(aims, c.order), c.turn, c.cut, c.ext, c.score, planner.balls(c.cover)));
+                out.add(build(robot, ordered(aims, c.order), c.turn, c.cut, c.ext, c.score, planner.balls(c.cover),
+                        planner.balls(c.grab)));
             }
         }
         return out;
@@ -436,7 +485,7 @@ public final class BallPicker {
                     aims.get(0).y - robot.y()), 1, 0, score, Collections.<FloorBall>emptyList());
         }
         return build(robot, aims, planner.lastTurn, planner.lastCut, planner.lastExt, score,
-                planner.balls(planner.lastCover));
+                planner.balls(planner.lastCover), planner.balls(planner.lastGrab));
     }
 
     private static int[] identity(int n) {
@@ -474,7 +523,7 @@ public final class BallPicker {
             ordered.add(aims.get(i - 1));
         }
         return build(robot, ordered, planner.bestTurn, planner.bestCut, planner.bestExt, planner.bestScore,
-                planner.balls(planner.bestCover));
+                planner.balls(planner.bestCover), planner.balls(planner.bestGrab));
     }
 
     /** The merged balls, nearest MAX_TRACKED: every ball the plan must take or keep clear of. */
@@ -600,6 +649,12 @@ public final class BallPicker {
      */
     private static BallCurve build(Pose robot, List<FloorBall> ordered, boolean turn, double cut, double ext,
                                    double cost, List<FloorBall> covered) {
+        return build(robot, ordered, turn, cut, ext, cost, covered, Collections.<FloorBall>emptyList());
+    }
+
+    /** As above; grabbed = the covered balls taken only by a grab zone. */
+    private static BallCurve build(Pose robot, List<FloorBall> ordered, boolean turn, double cut, double ext,
+                                   double cost, List<FloorBall> covered, List<FloorBall> grabbed) {
         int n = ordered.size();
         if (n == 0) {
             return BallCurve.EMPTY;
@@ -634,7 +689,7 @@ public final class BallPicker {
             tx[n + 1] = tx[n];
             ty[n + 1] = ty[n];
         }
-        return new BallCurve(px, py, tx, ty, n, Math.min(1, cut), HANDLE, turn, h, cost, covered);
+        return new BallCurve(px, py, tx, ty, n, Math.min(1, cut), HANDLE, turn, h, cost, covered, grabbed);
     }
 
     /** Unit vector along (dx, dy); NaNs if it has no length. */
@@ -743,10 +798,14 @@ public final class BallPicker {
         final long[] endHit;
         final double[] endCut;
         final double[] endExt;
+        /** The end piece's grab-zone takes (part of endCover). */
+        final long[] endGrab;
         /** [first aim * 2 + (turn ? 1 : 0)]. */
         final double[] startMemo;
         final long[] startCover;
         final long[] startHit;
+        /** The start turn's grab-zone takes (part of startCover). */
+        final long[] startGrab;
         final double[] controls = new double[8];
         final double[] p = new double[2];
         final double[] d = new double[2];
@@ -756,10 +815,12 @@ public final class BallPicker {
         /** Set by the piece evaluators. */
         long pieceCover;
         long pieceHit;
+        long pieceGrab;
         double pieceCut;
         double pieceExt;
         /** Set by evaluate(). */
         long lastCover;
+        long lastGrab;
         boolean lastTurn;
         double lastCut;
         double lastExt;
@@ -772,6 +833,7 @@ public final class BallPicker {
         double bestScore;
         int bestCount;
         long bestCover;
+        long bestGrab;
         boolean bestTurn;
         double bestCut;
         double bestExt;
@@ -784,6 +846,7 @@ public final class BallPicker {
         static final class Chain {
             int[] order;
             long cover;
+            long grab;
             int count;
             double score;
             boolean turn;
@@ -840,9 +903,11 @@ public final class BallPicker {
             endHit = new long[k3];
             endCut = new double[k3];
             endExt = new double[k3];
+            endGrab = new long[k3];
             startMemo = new double[2 * (m + 1)];
             startCover = new long[2 * (m + 1)];
             startHit = new long[2 * (m + 1)];
+            startGrab = new long[2 * (m + 1)];
             Arrays.fill(segMemo, Double.NaN);
             Arrays.fill(endMemo, Double.NaN);
             Arrays.fill(startMemo, Double.NaN);
@@ -866,6 +931,7 @@ public final class BallPicker {
          */
         double evaluate(int[] ord) {
             double best = Double.POSITIVE_INFINITY;
+            int bestGrabs = Integer.MAX_VALUE;
             lastFail = UNSAFE;
             for (int v = 0; v < 2; v++) {
                 int fail = OK;
@@ -879,6 +945,7 @@ public final class BallPicker {
                     fail = BUMP;
                 }
                 cover |= startCover[startKey(ord[0], first)];
+                long grabbed = startGrab[startKey(ord[0], first)];
                 for (int s = 0; s + 1 < k0 && fail == OK; s++) {
                     int before = s == 0 ? first : (s == 1 ? 0 : ord[s - 2]);
                     int from = s == 0 ? 0 : ord[s - 1];
@@ -901,12 +968,16 @@ public final class BallPicker {
                     } else if ((endHit[ek] & ~cover) != 0) {
                         fail = BUMP;
                     } else {
+                        grabbed |= endGrab[ek] & ~cover;
                         cover |= endCover[ek];
+                        int grabs = Long.bitCount(grabbed);
                         if (Long.bitCount(cover & wanted) > maxBalls) {
                             fail = OVER;
-                        } else if (total < best) {
+                        } else if (grabs < bestGrabs || (grabs == bestGrabs && total < best)) {
                             best = total;
+                            bestGrabs = grabs;
                             lastCover = cover;
+                            lastGrab = grabbed;
                             lastTurn = first == turn;
                             lastCut = endCut[ek];
                             lastExt = endExt[ek];
@@ -918,7 +989,10 @@ public final class BallPicker {
             return best;
         }
 
-        /** The best aim sequence (most balls covered, then cheapest), or null if nothing can be taken. */
+        /**
+         * The best aim sequence (most balls covered, then fewest grab-zone takes, then cheapest), or null if nothing
+         * can be taken.
+         */
         int[] search() {
             int most = Math.min(maxBalls, m);
             order = new int[Math.max(1, most)];
@@ -927,18 +1001,20 @@ public final class BallPicker {
             bestScore = Double.POSITIVE_INFINITY;
             bestCount = 0;
             bestCover = 0;
+            bestGrab = 0;
             potential = Math.min(maxBalls, Long.bitCount(wanted));
-            search(0, 0, 0);
+            search(0, 0, 0, 0);
             return bestOrder;
         }
 
         /**
          * order[0..depth-1] chosen. partial and cover hold the start turn and every segment already final (a
-         * segment's end tangent needs the point after its end). Each node is also scored as a complete chain.
+         * segment's end tangent needs the point after its end); grab the start turn's grab-zone takes. Each node is
+         * also scored as a complete chain.
          */
-        private void search(int depth, double partial, long cover) {
+        private void search(int depth, double partial, long cover, long grab) {
             if (depth > 0) {
-                complete(depth, partial, cover);
+                complete(depth, partial, cover, grab);
                 if (depth == order.length || Long.bitCount(cover & wanted) >= maxBalls) {
                     return;
                 }
@@ -952,11 +1028,13 @@ public final class BallPicker {
                     double next;
                     long hit;
                     long got;
+                    long nextGrab = grab;
                     if (depth == 0) {
                         firstBefore = v == 0 ? none : turn;
                         next = partial + start(i, firstBefore);
                         hit = startHit[startKey(i, firstBefore)];
                         got = startCover[startKey(i, firstBefore)];
+                        nextGrab = startGrab[startKey(i, firstBefore)];
                     } else {
                         // Choosing order[depth] fixes the segment that ends at order[depth - 1].
                         int before = depth == 1 ? firstBefore : (depth == 2 ? 0 : order[depth - 3]);
@@ -974,21 +1052,26 @@ public final class BallPicker {
                         continue;
                     }
                     // Every later piece adds a score >= 0 (the run may now end anywhere along the last aim's Bezier,
-                    // so nothing more can be assumed). Only once the best already takes all it could may that end
-                    // the branch; ties are kept (a chain scoring the same with fewer aims still wins).
-                    if (boundPruning && bestCount >= potential && next > bestScore + TIE_IN) {
+                    // so nothing more can be assumed). Only once the best already takes all it could, with no
+                    // grab-zone take (fewer grabs beat a lower score), may that end the branch; ties are kept (a
+                    // chain scoring the same with fewer aims still wins).
+                    if (boundPruning && bestCount >= potential && bestGrab == 0 && next > bestScore + TIE_IN) {
                         continue;
                     }
                     used[i] = true;
                     order[depth] = i;
-                    search(depth + 1, next, nextCover);
+                    search(depth + 1, next, nextCover, nextGrab);
                     used[i] = false;
                 }
             }
         }
 
-        /** order[0..depth-1] as a finished chain: the last aim's Bezier up to where the run ends. */
-        private void complete(int depth, double partial, long cover) {
+        /**
+         * order[0..depth-1] as a finished chain: the last aim's Bezier up to where the run ends, with the grab zone
+         * there. Best: most balls (grab-zone takes included; never over maxBalls), then fewest grab-zone takes, then
+         * the lowest score, then fewest aims.
+         */
+        private void complete(int depth, double partial, long cover, long grab) {
             int before = depth == 1 ? firstBefore : (depth == 2 ? 0 : order[depth - 3]);
             int from = depth == 1 ? 0 : order[depth - 2];
             int to = order[depth - 1];
@@ -997,18 +1080,22 @@ public final class BallPicker {
             if (total == Double.POSITIVE_INFINITY || (endHit[ek] & ~cover) != 0) {
                 return;
             }
+            long g = grab | (endGrab[ek] & ~cover);
             long c = cover | endCover[ek];
             int count = Long.bitCount(c & wanted);
             if (count == 0 || count > maxBalls) {
                 return;
             }
+            int grabs = Long.bitCount(g);
             if (collect) {
                 Chain have = chains.get(c);
-                if (have == null || total < have.score - TIE_IN
-                        || (Math.abs(total - have.score) <= TIE_IN && depth < have.order.length)) {
+                int haveGrabs = have == null ? 0 : Long.bitCount(have.grab);
+                if (have == null || grabs < haveGrabs || (grabs == haveGrabs && (total < have.score - TIE_IN
+                        || (Math.abs(total - have.score) <= TIE_IN && depth < have.order.length)))) {
                     Chain ch = new Chain();
                     ch.order = Arrays.copyOf(order, depth);
                     ch.cover = c;
+                    ch.grab = g;
                     ch.count = count;
                     ch.score = total;
                     ch.turn = firstBefore == turn;
@@ -1017,13 +1104,17 @@ public final class BallPicker {
                     chains.put(c, ch);
                 }
             }
+            int bestGrabs = Long.bitCount(bestGrab);
             // Equal scores (a straight run through collinear aims costs the same as one aim at its end): fewer aims.
             boolean tie = Math.abs(total - bestScore) <= TIE_IN;
-            if (count > bestCount || (count == bestCount && !tie && total < bestScore)
-                    || (count == bestCount && tie && bestOrder != null && depth < bestOrder.length)) {
+            if (count > bestCount || (count == bestCount && grabs < bestGrabs)
+                    || (count == bestCount && grabs == bestGrabs && !tie && total < bestScore)
+                    || (count == bestCount && grabs == bestGrabs && tie && bestOrder != null
+                    && depth < bestOrder.length)) {
                 bestCount = count;
                 bestScore = total;
                 bestCover = c;
+                bestGrab = g;
                 bestOrder = Arrays.copyOf(order, depth);
                 bestTurn = firstBefore == turn;
                 bestCut = endCut[ek];
@@ -1055,6 +1146,7 @@ public final class BallPicker {
                 v = 0;
                 pieceCover = 0;
                 pieceHit = 0;
+                pieceGrab = 0;
                 double dx = px[first] - px[0];
                 double dy = py[first] - py[0];
                 double sweep = wrap(Math.atan2(dy, dx) - heading);
@@ -1067,13 +1159,19 @@ public final class BallPicker {
                 } else if (Math.abs(sweep) < MIN_TURN_RAD) {
                     v = Double.POSITIVE_INFINITY;
                 } else {
-                    collectNear(px[0] - REACH, px[0] + REACH, py[0] - REACH, py[0] + REACH);
-                    for (int s = 0; s <= TURN_SAMPLES && v == 0; s++) {
-                        double h = heading + sweep * s / TURN_SAMPLES;
-                        if (!fits(px[0], py[0], h)) {
+                    double r = REACH + Math.max(0, GRAB_AHEAD_IN);
+                    collectNear(px[0] - r, px[0] + r, py[0] - r, py[0] + r);
+                    // The intake runs during the turn: the grab zone at each of 3 x TURN_SAMPLES + 1 headings
+                    // (about 1 deg apart for a 40 deg turn; a ball between two samples can be missed in a turn
+                    // past ~120 deg, where the samples are more than 3 deg apart).
+                    int steps = 3 * TURN_SAMPLES;
+                    for (int s = 0; s <= steps && v == 0; s++) {
+                        double h = heading + sweep * s / steps;
+                        if (s % 3 == 0 && !fits(px[0], py[0], h)) {
                             v = Double.POSITIVE_INFINITY;
                         } else {
                             touch(px[0], py[0], Math.cos(h), Math.sin(h));
+                            grab(px[0], py[0], Math.cos(h), Math.sin(h));
                         }
                     }
                     if (v == 0) {
@@ -1083,6 +1181,7 @@ public final class BallPicker {
                 startMemo[sk] = v;
                 startCover[sk] = pieceCover;
                 startHit[sk] = pieceHit;
+                startGrab[sk] = pieceGrab;
             }
             return v;
         }
@@ -1171,6 +1270,7 @@ public final class BallPicker {
                 v = Double.POSITIVE_INFINITY;
                 pieceCover = 0;
                 pieceHit = 0;
+                pieceGrab = 0;
                 pieceCut = 1;
                 pieceExt = 0;
                 if (bezierControls(before, from, to, none)) {
@@ -1179,6 +1279,7 @@ public final class BallPicker {
                 endMemo[ek] = v;
                 endCover[ek] = pieceCover;
                 endHit[ek] = pieceHit;
+                endGrab[ek] = pieceGrab;
                 endCut[ek] = pieceCut;
                 endExt[ek] = pieceExt;
             }
@@ -1210,6 +1311,27 @@ public final class BallPicker {
                     pieceCover |= bit;
                 } else {
                     // Under a bumper, or a ball on the other half in the intake.
+                    pieceHit |= bit;
+                }
+            }
+        }
+
+        /**
+         * The robot at (x, y) facing (tx, ty) with the intake running and (about to be) stopped or turning in place:
+         * a near ball not yet taken or pushed in its grab zone is taken too (pieceCover and pieceGrab) if wanted, or
+         * pushed into the intake (pieceHit: rejected) if it is on the other half.
+         */
+        private void grab(double x, double y, double tx, double ty) {
+            for (int n = 0; n < nearCount; n++) {
+                int j = near[n];
+                long bit = 1L << j;
+                if (((pieceCover | pieceHit) & bit) != 0 || !inGrabZone(x, y, tx, ty, bx[j], by[j])) {
+                    continue;
+                }
+                if ((wanted & bit) != 0) {
+                    pieceCover |= bit;
+                    pieceGrab |= bit;
+                } else {
                     pieceHit |= bit;
                 }
             }
@@ -1249,7 +1371,11 @@ public final class BallPicker {
                 touch(p[0], p[1], d[0] / speed, d[1] / speed);
                 if (s > 0) {
                     length += Math.hypot(p[0] - lastX, p[1] - lastY);
-                    turned += Math.abs(wrap(h - lastH));
+                    double dh = Math.abs(wrap(h - lastH));
+                    if (dh > CUSP_RAD) {
+                        return Double.POSITIVE_INFINITY;
+                    }
+                    turned += dh;
                 }
                 lastX = p[0];
                 lastY = p[1];
@@ -1283,8 +1409,9 @@ public final class BallPicker {
             t[1] /= tl;
             double ex = c[6] + t[0] * MAX_EXTENSION_IN;
             double ey = c[7] + t[1] * MAX_EXTENSION_IN;
-            collectNear(Math.min(minOf(c, 0), ex) - REACH, Math.max(maxOf(c, 0), ex) + REACH,
-                    Math.min(minOf(c, 1), ey) - REACH, Math.max(maxOf(c, 1), ey) + REACH);
+            double r = REACH + Math.max(0, GRAB_AHEAD_IN);
+            collectNear(Math.min(minOf(c, 0), ex) - r, Math.max(maxOf(c, 0), ex) + r,
+                    Math.min(minOf(c, 1), ey) - r, Math.max(maxOf(c, 1), ey) + r);
             int steps = BallCurve.steps(c, SAMPLE_IN);
             double[] run = new double[steps + 1];
             double[] turnedTo = new double[steps + 1];
@@ -1303,14 +1430,17 @@ public final class BallPicker {
                 BallCurve.derivative(c, u, d);
                 double speed = Math.hypot(d[0], d[1]);
                 double h = Math.atan2(d[1], d[0]);
+                boolean cusp = false;
                 if (s > 0) {
                     run[s] = run[s - 1] + Math.hypot(p[0] - lastX, p[1] - lastY);
-                    turnedTo[s] = turnedTo[s - 1] + Math.abs(wrap(h - lastH));
+                    double dh = Math.abs(wrap(h - lastH));
+                    cusp = dh > CUSP_RAD;
+                    turnedTo[s] = turnedTo[s - 1] + dh;
                 }
                 lastX = p[0];
                 lastY = p[1];
                 lastH = h;
-                if (firstBad < 0 && (speed < TINY || !fits(p[0], p[1], h) || tooTight(c, u))) {
+                if (firstBad < 0 && (cusp || speed < TINY || !fits(p[0], p[1], h) || tooTight(c, u))) {
                     firstBad = s;
                 }
                 if (speed >= TINY) {
@@ -1331,6 +1461,14 @@ public final class BallPicker {
                 pieceCut = Math.min(1, Math.max(TINY, (e - 1 + Math.max(0, Math.min(1, frac))) / steps));
                 pieceExt = 0;
                 masks(takenIdx, hitIdx, e);
+                // The robot stops here with the intake on: its grab zone is taken too.
+                BallCurve.bezier(c, pieceCut, p);
+                BallCurve.derivative(c, pieceCut, d);
+                double sp = Math.hypot(d[0], d[1]);
+                if (sp < TINY) {
+                    return Double.POSITIVE_INFINITY;
+                }
+                grab(p[0], p[1], d[0] / sp, d[1] / sp);
                 return endAt + TURN_COST_IN_PER_RAD * turnedTo[e];
             }
             if (firstBad >= 0) {
@@ -1354,6 +1492,7 @@ public final class BallPicker {
             pieceCut = 1;
             pieceExt = ext;
             masks(takenIdx, hitIdx, s);
+            grab(c[6] + t[0] * ext, c[7] + t[1] * ext, t[0], t[1]);
             return length + ext + TURN_COST_IN_PER_RAD * turnedTo[steps];
         }
 

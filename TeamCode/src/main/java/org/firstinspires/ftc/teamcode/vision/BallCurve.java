@@ -34,6 +34,7 @@ public final class BallCurve {
     private final double robotHeading;
     private final double cost;
     private final List<FloorBall> covered;
+    private final List<FloorBall> grabbed;
     private List<Pose> aims;
     private List<Pose> samples;
 
@@ -45,6 +46,14 @@ public final class BallCurve {
      */
     BallCurve(double[] px, double[] py, double[] tx, double[] ty, int aimCount, double cut, double handle,
               boolean startTurn, double robotHeading, double cost, List<FloorBall> covered) {
+        this(px, py, tx, ty, aimCount, cut, handle, startTurn, robotHeading, cost, covered,
+                Collections.<FloorBall>emptyList());
+    }
+
+    /** As above; grabbed: the covered balls taken only by a grab zone (see grabbed()). */
+    BallCurve(double[] px, double[] py, double[] tx, double[] ty, int aimCount, double cut, double handle,
+              boolean startTurn, double robotHeading, double cost, List<FloorBall> covered, List<FloorBall> grabbed) {
+        this.grabbed = Collections.unmodifiableList(new ArrayList<>(grabbed));
         this.px = px;
         this.py = py;
         this.tx = tx;
@@ -65,6 +74,15 @@ public final class BallCurve {
     /** The balls this curve sweeps into the intake (empty if unchecked). */
     public List<FloorBall> covered() {
         return covered;
+    }
+
+    /**
+     * The covered balls taken only by the GRAB ZONE (BallPicker.inGrabZone): in front of the bumper, inside the
+     * opening, where the robot stops at the end or turns in place at the start with the intake running. They count
+     * as taken (the hopper must hold them) but rely on the rollers' reach, so the planner prefers plans without them.
+     */
+    public List<FloorBall> grabbed() {
+        return grabbed;
     }
 
     /** Aim points on the curve. */
@@ -236,7 +254,12 @@ public final class BallCurve {
         for (FloorBall b : covered) {
             rc.add(new FloorBall(Field.SIZE_IN - b.x, Field.SIZE_IN - b.y));
         }
-        return new BallCurve(rx, ry, rtx, rty, aimCount, cut, handle, startTurn, robotHeading + Math.PI, cost, rc);
+        List<FloorBall> rg = new ArrayList<>();
+        for (FloorBall b : grabbed) {
+            rg.add(new FloorBall(Field.SIZE_IN - b.x, Field.SIZE_IN - b.y));
+        }
+        return new BallCurve(rx, ry, rtx, rty, aimCount, cut, handle, startTurn, robotHeading + Math.PI, cost, rc,
+                rg);
     }
 
     /** Uniform-u steps that keep samples at most stepIn apart: |B'| <= 3 * the longest control-polygon edge. */

@@ -64,12 +64,78 @@ public final class LimelightBallFinder implements BallFinder {
         final double ty;
         final double confidence;
 
+        /** The box's angular width, degrees (NaN if unknown). */
+        final double widthDeg;
+
         Detection(String className, double tx, double ty, double confidence) {
+            this(className, tx, ty, confidence, Double.NaN);
+        }
+
+        Detection(String className, double tx, double ty, double confidence, double widthDeg) {
             this.className = className;
             this.tx = tx;
             this.ty = ty;
             this.confidence = confidence;
+            this.widthDeg = widthDeg;
         }
+    }
+
+    /** The Limelight 3A's horizontal field of view, degrees. */
+    public static double HFOV_DEG = 54.5;
+    /** The detector pipeline's image width, pixels (the box corners come in pixels; LLResult does not report it). */
+    public static double IMAGE_WIDTH_PX = 640;
+    /**
+     * A box wider than this many times one ball's expected angular width at its range is two touching balls side by
+     * side (the detector drew one box round both).
+     */
+    public static double WIDE_BOX_FACTOR = 1.6;
+
+    /**
+     * The angular width (degrees) of a detector box from its corner points in pixels (DetectorResult
+     * getTargetCorners, [x, y] each): the leftmost and rightmost x through a pinhole lens of HFOV_DEG over
+     * IMAGE_WIDTH_PX. NaN with no corners.
+     */
+    static double boxWidthDeg(List<List<Double>> corners) {
+        if (corners == null || corners.isEmpty()) {
+            return Double.NaN;
+        }
+        double lo = Double.MAX_VALUE;
+        double hi = -Double.MAX_VALUE;
+        for (List<Double> c : corners) {
+            if (c == null || c.isEmpty() || c.get(0) == null) {
+                return Double.NaN;
+            }
+            lo = Math.min(lo, c.get(0));
+            hi = Math.max(hi, c.get(0));
+        }
+        double half = IMAGE_WIDTH_PX / 2;
+        double f = half / Math.tan(Math.toRadians(HFOV_DEG / 2));
+        return Math.toDegrees(Math.atan((hi - half) / f) - Math.atan((lo - half) / f));
+    }
+
+    /**
+     * One detector box as tracker input {tx, ty, confidence}: one ball, or two side by side when the box is wider than
+     * WIDE_BOX_FACTOR x one ball's angular width at its range (2 atan(BALL_RADIUS_IN / distance from the lens, at the
+     * box centre)): then at tx -/+ a quarter of the box width, same ty. Never more than two. A box with no known
+     * width, or off the floor, is one ball.
+     */
+    static List<double[]> split(double tx, double ty, double confidence, double widthDeg) {
+        List<double[]> out = new ArrayList<>();
+        if (Double.isFinite(widthDeg)) {
+            FloorBall b = BallGeometry.toField(tx, ty, new com.pedropathing.math.Pose(0, 0, 0));
+            if (b != null) {
+                double ground = Math.hypot(b.x - BallGeometry.CAM_FORWARD_IN, b.y - BallGeometry.CAM_LEFT_IN);
+                double d = Math.hypot(ground, BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
+                double one = 2 * Math.toDegrees(Math.atan(BallGeometry.BALL_RADIUS_IN / d));
+                if (widthDeg > WIDE_BOX_FACTOR * one) {
+                    out.add(new double[] {tx - widthDeg / 4, ty, confidence});
+                    out.add(new double[] {tx + widthDeg / 4, ty, confidence});
+                    return out;
+                }
+            }
+        }
+        out.add(new double[] {tx, ty, confidence});
+        return out;
     }
 
     /** What a look needs from one Limelight result. */
@@ -131,7 +197,7 @@ public final class LimelightBallFinder implements BallFinder {
                 if (r.isValid()) {
                     for (LLResultTypes.DetectorResult d : r.getDetectorResults()) {
                         dets.add(new Detection(d.getClassName(), d.getTargetXDegrees(), d.getTargetYDegrees(),
-                                d.getConfidence()));
+                                d.getConfidence(), boxWidthDeg(d.getTargetCorners())));
                     }
                 }
                 return new Frame(r.getTimestamp(), r.getStaleness(),
@@ -264,7 +330,8 @@ public final class LimelightBallFinder implements BallFinder {
                         if (!BALL_CLASS.equals(d.className) || d.confidence < MIN_CONFIDENCE) {
                             continue;
                         }
-                        frame.add(new double[] {d.tx, d.ty, d.confidence});
+                        // A box two balls wide is two balls (see split()), here too.
+                        frame.addAll(split(d.tx, d.ty, d.confidence, d.widthDeg));
                         detections++;
                     }
                 }
@@ -329,6 +396,7 @@ public final class LimelightBallFinder implements BallFinder {
         private int beforeLook;
         private int wrongPipeline;
         private int failures;
+        private int wide;
         private double latency = Double.NaN;
 
         LimelightWatch(PoseHistory history) {
@@ -367,7 +435,11 @@ public final class LimelightBallFinder implements BallFinder {
                 if (f.valid) {
                     for (Detection d : f.detections) {
                         if (BALL_CLASS.equals(d.className) && d.confidence >= MIN_CONFIDENCE) {
-                            boxes.add(new double[] {d.tx, d.ty, d.confidence});
+                            List<double[]> balls = split(d.tx, d.ty, d.confidence, d.widthDeg);
+                            if (balls.size() > 1) {
+                                wide++;
+                            }
+                            boxes.addAll(balls);
                         }
                     }
                 }
@@ -397,8 +469,10 @@ public final class LimelightBallFinder implements BallFinder {
                     tracks.size(), tracker.frames() < MIN_FRAMES
                             ? String.format(Locale.US, " (too few frames: need %d)", MIN_FRAMES) : ""));
             lines.add(String.format(Locale.US, "skipped: %d from before the look, %d stale on hub, %d wrong pipeline,"
-                    + " %d blurred%s; camera latency %s", beforeLook, stale, wrongPipeline, tracker.blurred(),
+                    + " %d blurred%s%s%s; camera latency %s", beforeLook, stale, wrongPipeline, tracker.blurred(),
                     failures > 0 ? String.format(Locale.US, ", %d read failures", failures) : "",
+                    wide > 0 ? String.format(Locale.US, "; wide box -> 2: %d", wide) : "",
+                    tracker.splits() > 0 ? String.format(Locale.US, "; merged track split: %d", tracker.splits()) : "",
                     Double.isNaN(latency) ? "no result" : String.format(Locale.US, "%.0f ms", latency)));
             for (double[] t : tracks) {
                 lines.add(String.format(Locale.US, "(%.1f, %.1f)  seen %d/%d  conf %.2f", t[0], t[1], (int) t[2],

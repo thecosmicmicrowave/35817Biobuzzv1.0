@@ -21,7 +21,10 @@ import java.util.List;
  *     tracks). The offset between a detection and a track's mean is split along the line of sight from the lens
  *     (at capture) and across it. Across: within MATCH_IN. Along: within the larger of MATCH_IN and the range a
  *     LimelightBallFinder.MATCH_DEG change in ty makes there, because a small ty jitter is inches of range at a
- *     distance (that is why the old look fused in camera angles). Two balls in the same frame always stay two.</li>
+ *     distance (that is why the old look fused in camera angles). Two detections of one frame never join one track,
+ *     so two balls seen together always stay two; and if a frame shows two detections a ball apart that both match
+ *     one track (the track was built from one box round two balls), that track restarts at its own detection
+ *     instead of averaging in the merged position.</li>
  * <li>A track is a ball once seen in MIN_SEEN_FRAMES frames; nothing is a ball before LimelightBallFinder.MIN_FRAMES
  *     frames have been accepted (one or two frames cannot tell a ball from a flicker).</li>
  * </ul>
@@ -55,6 +58,15 @@ public final class BallTracker {
     private int blurred;
     private int tooOld;
     private int boxes;
+    private int splits;
+
+    /** Two detections of one frame at least this share of a ball diameter apart are two balls (not a double box). */
+    private static final double SPLIT_SHARE = 0.75;
+
+    /** Tracks restarted because one frame showed them to be two balls merged. */
+    public int splits() {
+        return splits;
+    }
 
     /** startNs: when the watch began (frames captured before it are too old). */
     public BallTracker(PoseHistory history, long startNs) {
@@ -137,6 +149,7 @@ public final class BallTracker {
         });
         boolean[] trackUsed = new boolean[startTracks];
         boolean[] detUsed = new boolean[dets.size()];
+        int[] assigned = new int[startTracks];
         for (double[] pair : pairs) {
             int t = (int) pair[1];
             int i = (int) pair[2];
@@ -145,11 +158,41 @@ public final class BallTracker {
             }
             trackUsed[t] = true;
             detUsed[i] = true;
+            assigned[t] = i;
+        }
+        // One track never takes two detections of one frame (above). If a frame shows two detections a ball apart
+        // that both match one track, and the second starts a new track, the old track was two balls merged (the
+        // detector drew one box round both): it restarts at its own detection (keeping its hit count) instead of
+        // averaging the merged position in.
+        boolean[] split = new boolean[startTracks];
+        for (double[] pair : pairs) {
+            int t = (int) pair[1];
+            int other = (int) pair[2];
+            if (trackUsed[t] && !detUsed[other] && other != assigned[t]) {
+                double[] mine = dets.get(assigned[t]);
+                double[] theirs = dets.get(other);
+                if (Math.hypot(mine[0] - theirs[0], mine[1] - theirs[1]) >= SPLIT_SHARE * 2
+                        * BallGeometry.BALL_RADIUS_IN) {
+                    split[t] = true;
+                }
+            }
+        }
+        for (int t = 0; t < startTracks; t++) {
+            if (!trackUsed[t]) {
+                continue;
+            }
             double[] track = tracks.get(t);
-            track[0] += dets.get(i)[0];
-            track[1] += dets.get(i)[1];
+            double[] det = dets.get(assigned[t]);
+            if (split[t]) {
+                splits++;
+                track[0] = det[0] * track[2];
+                track[1] = det[1] * track[2];
+                track[3] = det[2] * track[2];
+            }
+            track[0] += det[0];
+            track[1] += det[1];
             track[2] += 1;
-            track[3] += dets.get(i)[2];
+            track[3] += det[2];
         }
         for (int i = 0; i < dets.size(); i++) {
             if (!detUsed[i]) {

@@ -209,23 +209,20 @@ public class BallPickerTest {
     // ---- scoring ----
 
     @Test
-    public void aSharpTurnOrderCostsMoreThanAGentleOneAndThePlannerPicksTheGentleOne() {
-        // A and B are mirror images through the robot centre, so both orders' curves have the same length; the
-        // robot faces 5 deg, so A first starts with a smaller turn in place than B first. (Found by search: with
-        // MIN_RADIUS_IN = 8 and no bumping, most mirror pairs have one order that cannot be driven.)
-        FloorBall a = ball(114, 88);
-        FloorBall b = ball(106, 64);
-        Pose start = new Pose(110, 76, Math.toRadians(5));
-        double gentle = BallPicker.cost(start, balls(a, b), Alliance.BLUE);
-        double sharp = BallPicker.cost(start, balls(b, a), Alliance.BLUE);
-        assertTrue("gentle " + gentle + " sharp " + sharp, gentle < sharp);
-        // The difference is mostly the turn cost: without it the two are within a few inches.
-        BallPicker.TURN_COST_IN_PER_RAD = 0;
-        double gentleLength = BallPicker.cost(start, balls(a, b), Alliance.BLUE);
-        double sharpLength = BallPicker.cost(start, balls(b, a), Alliance.BLUE);
-        assertTrue(Math.abs(gentleLength - sharpLength) < (sharp - gentle) / 2);
-        BallPicker.TURN_COST_IN_PER_RAD = 12;
-        assertBallsAt(BallPicker.route(start, balls(b, a), Alliance.BLUE, 2), a, b);
+    public void aDoublingBackOrderIsRejectedAndThePlannerPicksTheForwardOne() {
+        // Fix 7: this test used A and B mirrored through the robot centre. Both orders there drive to the first ball
+        // and reverse in place through the robot (a cusp: collinear controls, which the curvature test reads as
+        // straight), so its "sharp" order was never drivable; the cusp check now rejects both. Now: two balls ahead
+        // in a column. Near one first is a straight run; far one first must double back (a cusp): rejected.
+        FloorBall a = ball(110, 44);
+        FloorBall b = ball(110, 60);
+        Pose start = new Pose(110, 30, Math.toRadians(90));
+        double forward = BallPicker.cost(start, balls(a, b), Alliance.BLUE);
+        double back = BallPicker.cost(start, balls(b, a), Alliance.BLUE);
+        assertTrue("forward " + forward, forward < Double.POSITIVE_INFINITY);
+        assertEquals(Double.POSITIVE_INFINITY, back, 0);
+        BallCurve chosen = BallPicker.route(start, balls(b, a), Alliance.BLUE, 2);
+        assertEquals(2, chosen.covered().size());
     }
 
     @Test
@@ -612,6 +609,22 @@ public class BallPickerTest {
         boolean[] taken = new boolean[balls.size()];
         for (BallCurve stage : plan.stages()) {
             assertEverySampleFits(stage);
+            // Fix 7: a turn in place runs the intake, so the grab zone sweeping round takes balls too.
+            if (stage.startTurn()) {
+                Pose s = stage.start();
+                double from = stage.robotHeading();
+                double sweep = Math.atan2(Math.sin(s.heading() - from), Math.cos(s.heading() - from));
+                for (int k = 0; k <= 36; k++) {
+                    double h = from + sweep * k / 36;
+                    for (int i = 0; i < balls.size(); i++) {
+                        if (!taken[i] && (BallPicker.inGrabZone(s.x(), s.y(), Math.cos(h), Math.sin(h),
+                                balls.get(i).x, balls.get(i).y) || BallPicker.coverage(s.x(), s.y(), Math.cos(h),
+                                Math.sin(h), balls.get(i).x, balls.get(i).y) == BallPicker.COVERED)) {
+                            taken[i] = true;
+                        }
+                    }
+                }
+            }
             for (Pose p : stage.samples()) {
                 double tx = Math.cos(p.heading());
                 double ty = Math.sin(p.heading());
@@ -623,6 +636,14 @@ public class BallPickerTest {
                     assertTrue(String.format(Locale.US, "ball (%.1f, %.1f) bumped at (%.1f, %.1f)", balls.get(i).x,
                             balls.get(i).y, p.x(), p.y()), c != BallPicker.HIT);
                     taken[i] = c == BallPicker.COVERED;
+                }
+            }
+            // Fix 7: the robot stops at the stage end with the intake on: its grab zone is taken too.
+            Pose e = stage.end();
+            for (int i = 0; i < balls.size(); i++) {
+                if (!taken[i] && BallPicker.inGrabZone(e.x(), e.y(), Math.cos(e.heading()), Math.sin(e.heading()),
+                        balls.get(i).x, balls.get(i).y)) {
+                    taken[i] = true;
                 }
             }
         }

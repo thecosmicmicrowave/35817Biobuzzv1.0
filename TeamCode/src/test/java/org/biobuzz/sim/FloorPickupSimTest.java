@@ -300,6 +300,33 @@ public class FloorPickupSimTest {
                 }
             }
         }
+        // Fix 7: where the robot holds with the intake on (still, after the drive began: stage ends and the end of the
+        // run) the rollers pull in what is in the grab zone too. The robot has no ball sensors: count it.
+        boolean[] grabbedAt = new boolean[balls.length];
+        double[] start = watch.samples.get(0);
+        int began = driveBeganIndex(watch, start);
+        for (int k = began; k < watch.samples.size(); k++) {
+            if (k != watch.samples.size() - 1 && watch.speedAt(k) >= 1) {
+                continue;
+            }
+            double[] s = watch.samples.get(k);
+            for (int i = 0; i < balls.length; i++) {
+                if (!taken[i] && BallPicker.inGrabZone(s[0], s[1], Math.cos(s[2]), Math.sin(s[2]), balls[i][0],
+                        balls[i][1])) {
+                    taken[i] = true;
+                    grabbedAt[i] = true;
+                    takenAt[i] = k;
+                }
+            }
+        }
+        int takenCount = 0;
+        StringBuilder grabs = new StringBuilder();
+        for (int i = 0; i < balls.length; i++) {
+            takenCount += taken[i] ? 1 : 0;
+            if (grabbedAt[i]) {
+                grabs.append(String.format(Locale.US, " (%.1f, %.1f)", balls[i][0], balls[i][1]));
+            }
+        }
         StringBuilder sweeps = new StringBuilder();
         for (double[] b : watch.covered) {
             int i = indexOf(balls, b);
@@ -308,7 +335,11 @@ public class FloorPickupSimTest {
                     + " %.2f in off;", balls[i][0], balls[i][1], margin[i], Math.hypot(b[0] - balls[i][0],
                     b[1] - balls[i][1])) : String.format(Locale.US, " (%.1f, %.1f) MISSED;", b[0], b[1]));
         }
-        System.out.println(name + ": true-track intake:" + sweeps + (bump == null ? " no bumps" : " " + bump));
+        System.out.println(name + ": true-track intake:" + sweeps + (bump == null ? " no bumps" : " " + bump)
+                + "; grab zone at a hold:" + (grabs.length() == 0 ? " none" : grabs.toString()) + "; takes "
+                + takenCount);
+        assertEquals(name + ": balls the true track takes (grab zone included) vs the plan's count",
+                watch.covered.length, takenCount);
         for (double[] b : watch.covered) {
             assertTrue(String.format(Locale.US, "%s: ball (%.1f, %.1f) never went through the intake", name, b[0],
                     b[1]), taken[indexOf(balls, b)]);
@@ -366,6 +397,10 @@ public class FloorPickupSimTest {
         int spanTo = staged ? -1 : from;
         for (double[] b : staged ? watch.lastCovered : watch.covered) {
             int i = indexOf(balls, b);
+            if (grabbedAt[i]) {
+                // Taken at the end hold by the grab zone: the robot is stopped there on purpose.
+                continue;
+            }
             spanFrom = Math.min(spanFrom, takenAt[i]);
             spanTo = Math.max(spanTo, takenAt[i]);
         }
@@ -391,6 +426,11 @@ public class FloorPickupSimTest {
         double eh = watch.sim.heading();
         double farthest = -Double.MAX_VALUE;
         for (double[] b : watch.lastCovered) {
+            int i = indexOf(balls, b);
+            if (i >= 0 && grabbedAt[i]) {
+                // In front of the bumper on purpose (taken by the grab zone at the stop).
+                continue;
+            }
             farthest = Math.max(farthest, (b[0] - ex) * Math.cos(eh) + (b[1] - ey) * Math.sin(eh));
         }
         double past = Field.ROBOT_FRONT_IN - farthest;
@@ -523,6 +563,15 @@ public class FloorPickupSimTest {
                 FloorPickupSim.Column.BALLS, 4);
         Watch stages = run(FloorPickupSim.StagesCamera.class, FloorPickupSim.Stages.START);
         assertDroveTheCurve("StagesCamera", stages, FloorPickupSim.Stages.BALLS, 4);
+    }
+
+    @Test
+    public void aFifthBallJustPastTheFourthIsNotTakenWithRoomForFour() {
+        Watch watch = run(FloorPickupSim.RowOfFive.class, FloorPickupSim.RowOfFive.START);
+        assertNotNull(watch.covered);
+        assertTrue("plans " + watch.covered.length, watch.covered.length <= 4);
+        // assertDroveTheCurve also checks that the true track takes exactly the planned balls, grab zone included.
+        assertDroveTheCurve("RowOfFive", watch, FloorPickupSim.RowOfFive.BALLS, watch.covered.length);
     }
 
     @Test

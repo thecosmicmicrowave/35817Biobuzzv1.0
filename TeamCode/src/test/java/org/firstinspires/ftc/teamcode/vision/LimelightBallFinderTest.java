@@ -423,6 +423,73 @@ public class LimelightBallFinderTest {
         assertTrue("worst " + worst / 1e6 + " ms", worst < 20e6);
     }
 
+    /** The angular width (deg) one ball of radius BALL_RADIUS_IN subtends at the ball seen at (tx, ty) from POSE. */
+    private static double oneBallWidthDeg(double tx, double ty) {
+        FloorBall b = BallGeometry.toField(tx, ty, POSE);
+        double lensX = POSE.x() + BallGeometry.CAM_FORWARD_IN * Math.cos(POSE.heading());
+        double lensY = POSE.y() + BallGeometry.CAM_FORWARD_IN * Math.sin(POSE.heading());
+        double ground = Math.hypot(b.x - lensX, b.y - lensY);
+        double d = Math.hypot(ground, BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
+        return 2 * Math.toDegrees(Math.atan(BallGeometry.BALL_RADIUS_IN / d));
+    }
+
+    @Test
+    public void aBoxOneBallWideIsOneBall() {
+        double[] a = BallGeometry.toAngles(new FloorBall(110, 70), POSE);
+        List<double[]> out = LimelightBallFinder.split(a[0], a[1], 0.8, oneBallWidthDeg(a[0], a[1]));
+        assertEquals(1, out.size());
+        assertEquals(a[0], out.get(0)[0], 1e-12);
+        assertEquals(1, LimelightBallFinder.split(a[0], a[1], 0.8, 1.4 * oneBallWidthDeg(a[0], a[1])).size());
+        assertEquals(1, LimelightBallFinder.split(a[0], a[1], 0.8, Double.NaN).size());
+    }
+
+    @Test
+    public void aBoxTwoBallsWideIsTwoBallsSideBySide() {
+        for (double y : new double[] {55, 70, 85}) {
+            double[] a = BallGeometry.toAngles(new FloorBall(110, y), POSE);
+            // Two touching balls side by side: the box spans four radii.
+            double d = Math.hypot(y - POSE.y() - BallGeometry.CAM_FORWARD_IN,
+                    BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
+            double width = 2 * Math.toDegrees(Math.atan(2 * BallGeometry.BALL_RADIUS_IN / d));
+            List<double[]> out = LimelightBallFinder.split(a[0], a[1], 0.8, width);
+            assertEquals("y " + y, 2, out.size());
+            FloorBall p = BallGeometry.toField(out.get(0)[0], out.get(0)[1], POSE);
+            FloorBall q = BallGeometry.toField(out.get(1)[0], out.get(1)[1], POSE);
+            double apart = Math.hypot(p.x - q.x, p.y - q.y);
+            assertEquals("y " + y + ": " + apart + " in apart", 2 * BallGeometry.BALL_RADIUS_IN, apart, 0.4);
+            assertEquals(0.8, out.get(0)[2], 1e-12);
+        }
+    }
+
+    @Test
+    public void theBoxWidthComesFromItsCornersInPixels() {
+        // Centred box 64 px wide on a 640 px, 54.5 deg wide image: about 5.5 deg.
+        List<List<Double>> corners = Arrays.asList(Arrays.asList(288.0, 200.0), Arrays.asList(352.0, 200.0),
+                Arrays.asList(352.0, 260.0), Arrays.asList(288.0, 260.0));
+        double f = 320 / Math.tan(Math.toRadians(LimelightBallFinder.HFOV_DEG / 2));
+        assertEquals(2 * Math.toDegrees(Math.atan(32 / f)), LimelightBallFinder.boxWidthDeg(corners), 1e-9);
+        assertTrue(Double.isNaN(LimelightBallFinder.boxWidthDeg(null)));
+        assertTrue(Double.isNaN(LimelightBallFinder.boxWidthDeg(Collections.<List<Double>>emptyList())));
+    }
+
+    @Test
+    public void aWideBoxInAWatchIsTwoBallsAndSaysSo() {
+        double[] a = BallGeometry.toAngles(new FloorBall(110, 70), POSE);
+        double d = Math.hypot(70 - POSE.y() - BallGeometry.CAM_FORWARD_IN,
+                BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
+        double width = 2 * Math.toDegrees(Math.atan(2 * BallGeometry.BALL_RADIUS_IN / d));
+        List<LimelightBallFinder.Frame> f = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            f.add(frame(10 + i, 5, 20, LimelightBallFinder.PIPELINE,
+                    new LimelightBallFinder.Detection(LimelightBallFinder.BALL_CLASS, a[0], a[1], 0.8, width)));
+        }
+        Script s = new Script(f);
+        BallFinder.Watch watch = new LimelightBallFinder(s, () -> s.clock[0]).watch(still(POSE));
+        pollTimes(watch, 5);
+        assertEquals(2, watch.balls().size());
+        assertTrue(watch.lines().toString(), watch.lines().get(1).contains("wide box -> 2: 5"));
+    }
+
     @Test
     public void aClosedFinderWatchesNothing() {
         Script s = new Script(script());

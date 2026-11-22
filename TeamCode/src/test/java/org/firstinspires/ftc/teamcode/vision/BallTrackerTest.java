@@ -162,4 +162,90 @@ public class BallTrackerTest {
         assertEquals(1, t.balls().size());
         assertEquals(120.2, t.balls().get(0).x, 1e-9);
     }
+
+    /** A still robot at (110, 30) facing up the field, recorded for 3 s. */
+    private static PoseHistory still() {
+        PoseHistory h = new PoseHistory();
+        for (int i = 0; i <= 150; i++) {
+            h.record(i * 20 * MS, new Pose(110, 30, Math.PI / 2));
+        }
+        return h;
+    }
+
+    /** The box {tx, ty, conf} for ball b from pose, ty moved by dty degrees (detector jitter). */
+    private static double[] box(Pose pose, FloorBall b, double dtx, double dty) {
+        double[] a = BallGeometry.toAngles(b, pose);
+        return new double[] {a[0] + dtx, a[1] + dty, 0.8};
+    }
+
+    private static double nearest(List<FloorBall> balls, FloorBall b) {
+        double best = Double.MAX_VALUE;
+        for (FloorBall c : balls) {
+            best = Math.min(best, Math.hypot(c.x - b.x, c.y - b.y));
+        }
+        return best;
+    }
+
+    @Test
+    public void twoFarBallsThreeInchesApartSeenTogetherWithJitterStayTwo() {
+        // 55 and 58 in up the field from the lens, one behind the other (the along-sight tolerance there is ~16 in,
+        // far over the 3 in between them), and side by side 3 in apart at 55 in.
+        PoseHistory h = still();
+        Pose pose = h.poseAt(0);
+        double lensY = 30 + BallGeometry.CAM_FORWARD_IN;
+        FloorBall[][] pairs = {{new FloorBall(110, lensY + 55), new FloorBall(110, lensY + 58)},
+                {new FloorBall(108.5, lensY + 55), new FloorBall(111.5, lensY + 55)}};
+        double[] jitter = {0.25, -0.3, 0.1, -0.15, 0.3, -0.2, 0.05, -0.25, 0.2, -0.1};
+        for (FloorBall[] pair : pairs) {
+            BallTracker t = new BallTracker(h, 0);
+            for (int i = 0; i < jitter.length; i++) {
+                List<double[]> frame = new ArrayList<>();
+                frame.add(box(pose, pair[0], 0.05 * jitter[i], jitter[i]));
+                frame.add(box(pose, pair[1], -0.05 * jitter[(i + 3) % 10], jitter[(i + 3) % 10]));
+                t.addFrame((100 + 60 * i) * MS, frame);
+            }
+            assertEquals("balls for the pair at " + pair[0].x + ", " + pair[0].y, 2, t.balls().size());
+        }
+    }
+
+    @Test
+    public void oneFarBallJitteringIsOneBall() {
+        PoseHistory h = still();
+        Pose pose = h.poseAt(0);
+        FloorBall far = new FloorBall(111, 30 + BallGeometry.CAM_FORWARD_IN + 58);
+        double[] jitter = {0.3, -0.3, 0.25, -0.2, 0.1, -0.35, 0.2, -0.05, 0.3, -0.3};
+        BallTracker t = new BallTracker(h, 0);
+        for (int i = 0; i < jitter.length; i++) {
+            t.addFrame((100 + 60 * i) * MS, java.util.Collections.singletonList(box(pose, far, 0.1 * jitter[i],
+                    jitter[i])));
+        }
+        assertEquals(1, t.balls().size());
+        assertTrue(nearest(t.balls(), far) < 1.5);
+    }
+
+    @Test
+    public void aTrackBuiltFromAMergedBoxSplitsWhenTwoBallsShowInOneFrame() {
+        // Side by side 3 in apart at 40 in. The first 3 frames show one box between them (the detector merged
+        // them); then 6 frames show both. The tracks must end at the two balls, not dragged toward the merged box.
+        PoseHistory h = still();
+        Pose pose = h.poseAt(0);
+        double y = 30 + BallGeometry.CAM_FORWARD_IN + 40;
+        FloorBall left = new FloorBall(108.5, y);
+        FloorBall right = new FloorBall(111.5, y);
+        FloorBall mid = new FloorBall(110, y);
+        BallTracker t = new BallTracker(h, 0);
+        int f = 0;
+        for (int i = 0; i < 3; i++) {
+            t.addFrame((100 + 60 * f++) * MS, java.util.Collections.singletonList(box(pose, mid, 0, 0)));
+        }
+        for (int i = 0; i < 6; i++) {
+            List<double[]> frame = new ArrayList<>();
+            frame.add(box(pose, left, 0, 0));
+            frame.add(box(pose, right, 0, 0));
+            t.addFrame((100 + 60 * f++) * MS, frame);
+        }
+        assertEquals(2, t.balls().size());
+        assertTrue("left ball off by " + nearest(t.balls(), left), nearest(t.balls(), left) < 0.3);
+        assertTrue("right ball off by " + nearest(t.balls(), right), nearest(t.balls(), right) < 0.3);
+    }
 }
