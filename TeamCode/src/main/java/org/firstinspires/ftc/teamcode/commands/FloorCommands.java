@@ -22,8 +22,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Auto floor pickup: look once, plan one smooth curve through up to maxBalls pollen on our half (BallPicker), drive
- * it intaking without stopping.
+ * Auto floor pickup: look (scanning left and right if needed), plan one smooth curve that takes up to maxBalls pollen
+ * on our half (BallPicker), drive it intaking without stopping.
  */
 @Configurable
 public final class FloorCommands {
@@ -36,21 +36,31 @@ public final class FloorCommands {
     public static double STOP_SPEED_IN_S = 1.0;
     /** ...or after waiting this long. */
     public static double STOP_WAIT_MS = 400;
+    /** Before planning, turn in place this far each way and look again if the start heading did not show enough. */
+    public static boolean SCAN_ENABLED = true;
+    /** Scan turn each way, degrees. */
+    public static double SCAN_DEG = 20;
+    /** Balls from different looks closer than this are the same ball (two balls are at least 2.8 in apart). */
+    public static double SCAN_MERGE_IN = 4;
 
     private static List<FloorBall> lastSeen = Collections.emptyList();
     private static List<Pose> lastRoute = Collections.emptyList();
     private static List<FloorBall> lastCovered = Collections.emptyList();
     private static List<Pose> lastPathPoints = Collections.emptyList();
     private static double lastPlanMs = 0;
+    private static int lastScanLooks = 0;
 
     private FloorCommands() {
     }
 
     /**
-     * Wait until the robot is nearly stopped, look, plan and drive one curve that sweeps the chosen balls into the
-     * intake (through a few aim points: ball centres or side-by-side pair midpoints; a column ahead is one pass),
-     * intake leading, turning in place first only when the first aim is far off the robot's heading.
-     * Built when it starts: no pollen seen on our half (or no camera) = ends at once.
+     * Wait until the robot is nearly stopped and look. If that shows fewer than maxBalls balls on our half (and
+     * SCAN_ENABLED), turn in place SCAN_DEG left, settle and look, then SCAN_DEG right, settle and look (a side whose
+     * turn is unsafe is skipped; the scan stops once maxBalls are seen), then turn back to the start heading and
+     * settle (see FloorScan). Then plan from the live pose with every ball seen, and drive one curve that sweeps the
+     * chosen balls into the intake (through a few aim points; a column ahead is one pass), intake leading, turning in
+     * place first only when the first aim is far off the robot's heading. Built step by step as it runs: no pollen
+     * seen on our half (or no camera) = ends after the looks.
      * <p>
      * maxBalls must be the hopper capacity still free: nothing here counts the balls already held.
      * <p>
@@ -65,10 +75,33 @@ public final class FloorCommands {
      */
     public static Command pickUp(Robot robot, int maxBalls) {
         return waitStopped(robot).then(Commands.lazy(() -> {
-            Pose start = robot.pose();
-            BallCurve curve = plan(start, robot.balls(), robot.alliance(), maxBalls);
-            return drive(robot, curve);
+            FloorScan scan = new FloorScan(robot.pose());
+            scan.look(robot.pose(), robot.balls());
+            return scanOn(robot, scan, maxBalls);
         }));
+    }
+
+    /**
+     * The rest of the scan from here (see FloorScan): turn in place to the next side, settle, look, repeat; then turn
+     * back to the start heading if the scan turned, settle, and plan from the live pose with every ball seen.
+     */
+    private static Command scanOn(Robot robot, FloorScan scan, int maxBalls) {
+        double next = SCAN_ENABLED ? scan.next(robot.alliance(), maxBalls) : Double.NaN;
+        if (Double.isNaN(next)) {
+            Command planAndDrive = Commands.lazy(() -> drive(robot, plan(robot.pose(), scan, robot.alliance(),
+                    maxBalls)));
+            if (!scan.turned()) {
+                return planAndDrive;
+            }
+            return AutoCommands.turnTo(robot, scan.home()).then(waitStopped(robot)).then(planAndDrive);
+        }
+        Pose home = scan.home();
+        return AutoCommands.turnTo(robot, new Pose(home.x(), home.y(), next))
+                .then(waitStopped(robot))
+                .then(Commands.lazy(() -> {
+                    scan.look(robot.pose(), robot.balls());
+                    return scanOn(robot, scan, maxBalls);
+                }));
     }
 
     /** A line from the live pose to target (built when it starts), driven and held there. */
@@ -87,25 +120,31 @@ public final class FloorCommands {
         }).raceWith(Commands.waitMs(STOP_WAIT_MS));
     }
 
-    /** Look and plan; any failure (camera, null, planner) is an empty curve so the auto carries on. */
+    /** One look from start, then plan; any failure (camera, null, planner) is an empty curve. */
     static BallCurve plan(Pose start, BallFinder finder, Alliance alliance, int maxBalls) {
-        List<FloorBall> seen = Collections.emptyList();
+        FloorScan scan = new FloorScan(start);
+        scan.look(start, finder);
+        return plan(start, scan, alliance, maxBalls);
+    }
+
+    /**
+     * Plan from start with every ball the scan saw; a planner failure is an empty curve so the auto carries on.
+     * Records the telemetry (lastSeen = the merged balls, lastScanLooks, ...).
+     */
+    static BallCurve plan(Pose start, FloorScan scan, Alliance alliance, int maxBalls) {
+        List<FloorBall> seen = scan.balls();
         BallCurve curve = BallCurve.EMPTY;
         long planStart = System.nanoTime();
         try {
-            List<FloorBall> looked = finder.look(start);
-            planStart = System.nanoTime();
-            if (looked != null) {
-                seen = looked;
-                BallCurve planned = BallPicker.route(start, seen, alliance, maxBalls);
-                if (planned != null) {
-                    curve = planned;
-                }
+            BallCurve planned = BallPicker.route(start, seen, alliance, maxBalls);
+            if (planned != null) {
+                curve = planned;
             }
         } catch (RuntimeException e) {
             curve = BallCurve.EMPTY;
         }
         lastSeen = seen;
+        lastScanLooks = scan.looks();
         lastRoute = curve.aims();
         lastCovered = curve.covered();
         lastPathPoints = curve.samples();
@@ -139,6 +178,11 @@ public final class FloorCommands {
                     new Pose(c[6], c[7]));
         }
         return Paths.path(parts).tangent();
+    }
+
+    /** How many looks the last pickUp took before planning (1 = no scan turns). */
+    public static int lastScanLooks() {
+        return lastScanLooks;
     }
 
     /** How long the last plan took, ms: BallPicker.route + the drawing samples, not the camera look (telemetry). */

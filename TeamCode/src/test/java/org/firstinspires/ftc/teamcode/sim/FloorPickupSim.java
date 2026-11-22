@@ -34,6 +34,8 @@ public class FloorPickupSim extends NextOpModeSim {
     public static final String END_KEY = "biobuzz.sim.floor.end";
     public static final String POINTS_KEY = "biobuzz.sim.floor.points";
     public static final String COVERED_KEY = "biobuzz.sim.floor.covered";
+    /** int[] {scan looks, merged balls seen}. */
+    public static final String SCAN_KEY = "biobuzz.sim.floor.scan";
     /** x, y, heading (rad). */
     public static final double[] START = {110, 30, Math.PI / 2};
     /** Three blue-half balls in the camera view from START, one on red's half (never in view here). */
@@ -61,6 +63,20 @@ public class FloorPickupSim extends NextOpModeSim {
     public static final class Column extends FloorPickupSim {
         public static final double[] START = {110, 30, Math.PI / 2};
         public static final double[][] BALLS = {{106.5, 47}, {113.8, 56}, {106.2, 66}, {113.5, 77}, {60, 30}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, true);
+        }
+    }
+
+    /**
+     * The scan: facing +x, two balls in the camera view and two more up and to the left that only show once the
+     * robot has turned SCAN_DEG left (33 and 41 deg off the start heading, 8 and 18 deg off the scan heading).
+     */
+    public static final class Scan extends FloorPickupSim {
+        public static final double[] START = {92, 25, 0};
+        public static final double[][] BALLS = {{109, 26}, {114, 29}, {118, 38}, {124, 48}, {60, 30}};
 
         @Override
         protected NextOpMode create(Robot robot) {
@@ -109,6 +125,7 @@ public class FloorPickupSim extends NextOpModeSim {
                 taken[i] = new double[] {covered.get(i).x, covered.get(i).y};
             }
             OpMode.blackboard.put(COVERED_KEY, taken);
+            OpMode.blackboard.put(SCAN_KEY, new int[] {FloorCommands.lastScanLooks(), FloorCommands.lastSeen().size()});
             List<Pose> points = FloorCommands.lastPathPoints();
             OpMode.blackboard.put(POINTS_KEY, toArray(points));
             if (!points.isEmpty()) {

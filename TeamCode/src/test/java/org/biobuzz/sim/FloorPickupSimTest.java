@@ -77,6 +77,7 @@ public class FloorPickupSimTest {
         double[] planEnd;
         double[][] points;
         double[][] covered;
+        int[] scan;
 
         @Override
         public synchronized void accept(String id, String event) {
@@ -134,6 +135,7 @@ public class FloorPickupSimTest {
         Object savedEnd = AutoSimTest.swapIn(FloorPickupSim.END_KEY, null);
         Object savedPoints = AutoSimTest.swapIn(FloorPickupSim.POINTS_KEY, null);
         Object savedCovered = AutoSimTest.swapIn(FloorPickupSim.COVERED_KEY, null);
+        Object savedScan = AutoSimTest.swapIn(FloorPickupSim.SCAN_KEY, null);
         OpModeRunResult result;
         try {
             result = watch.sim.runner(sim, dt -> watch.afterStep())
@@ -143,12 +145,14 @@ public class FloorPickupSimTest {
             watch.planEnd = (double[]) OpMode.blackboard.get(FloorPickupSim.END_KEY);
             watch.points = (double[][]) OpMode.blackboard.get(FloorPickupSim.POINTS_KEY);
             watch.covered = (double[][]) OpMode.blackboard.get(FloorPickupSim.COVERED_KEY);
+            watch.scan = (int[]) OpMode.blackboard.get(FloorPickupSim.SCAN_KEY);
         } finally {
             AutoSimTest.putBack(StepMarks.SINK_KEY, savedSteps);
             AutoSimTest.putBack(FloorPickupSim.ROUTE_KEY, savedRoute);
             AutoSimTest.putBack(FloorPickupSim.END_KEY, savedEnd);
             AutoSimTest.putBack(FloorPickupSim.POINTS_KEY, savedPoints);
             AutoSimTest.putBack(FloorPickupSim.COVERED_KEY, savedCovered);
+            AutoSimTest.putBack(FloorPickupSim.SCAN_KEY, savedScan);
         }
         StringBuilder where = new StringBuilder();
         if (watch.route != null) {
@@ -163,7 +167,20 @@ public class FloorPickupSimTest {
                 watch.planEnd == null ? "none"
                         : String.format(Locale.US, "(%.2f, %.2f)", watch.planEnd[0], watch.planEnd[1]),
                 watch.minX, result.warnings());
+        System.out.printf(Locale.US, "%s: scan looks %s, balls seen %s, drive began %.2f s after start%n",
+                sim.getSimpleName(), watch.scan == null ? "?" : String.valueOf(watch.scan[0]),
+                watch.scan == null ? "?" : String.valueOf(watch.scan[1]), driveBegan(watch, start));
         return watch;
+    }
+
+    /** Seconds from the active start to the first tick MOVED_IN from the start position (looks and turns before). */
+    private static double driveBegan(Watch watch, double[] start) {
+        for (double[] s : watch.samples) {
+            if (Math.hypot(s[0] - start[0], s[1] - start[1]) > MOVED_IN) {
+                return s[3] - watch.activeStart;
+            }
+        }
+        return Double.NaN;
     }
 
     /**
@@ -324,6 +341,19 @@ public class FloorPickupSimTest {
         assertTrue(String.format(Locale.US, "heading %.1f deg off the start tangent when the drive began", err),
                 err < TURN_DONE_DEG);
         assertDroveTheCurve("TurnFirst", watch, FloorPickupSim.TurnFirst.BALLS, 2);
+    }
+
+    @Test
+    public void pickUpScansSidewaysForBallsTheStartHeadingCannotSee() {
+        Watch watch = run(FloorPickupSim.Scan.class, FloorPickupSim.Scan.START);
+        assertNotNull("pickUp reported no scan", watch.scan);
+        // Centre look (2 balls), left look (2 more = 4 = maxBalls): the right look is skipped.
+        assertEquals("looks", 2, watch.scan[0]);
+        assertEquals("balls seen after merging the looks", 4, watch.scan[1]);
+        assertNotNull("pickUp reported no covered balls", watch.covered);
+        System.out.println("Scan: the plan takes " + watch.covered.length + " of the 4");
+        assertEquals("balls the plan takes", 4, watch.covered.length);
+        assertDroveTheCurve("Scan", watch, FloorPickupSim.Scan.BALLS, watch.covered.length);
     }
 
     @Test

@@ -30,8 +30,9 @@ import dev.nextftc.robot.opmode.NextTeleop;
  * (PRACTICE_X, PRACTICE_Y, PRACTICE_HEADING_DEG), far from every virtual wall and the hive frame, so balls laid out
  * on the tiles in front of it plan a route. Put balls 15-50 in in front of the robot.
  * <p>
- * Gamepad 1, after PLAY: A = run FloorCommands.pickUp(robot, MAX_BALLS) (wait still, look, plan, one smooth intaking
- * drive sweeping the balls into the intake). B = stop it (holds where it is, intake off). Y = reset the pose to the
+ * Gamepad 1, after PLAY: A = run FloorCommands.pickUp(robot, MAX_BALLS) (wait still, look, scan left/right if
+ * short of balls, plan, one smooth intaking drive sweeping the balls into the intake). The idle preview is one look
+ * straight ahead; it never turns the robot. B = stop it (holds where it is, intake off). Y = reset the pose to the
  * practice pose (carry the robot back to its starting spot first). In INIT and between runs the planned curve is drawn
  * live (a look per loop, so the loop is slow while idle). Nothing else moves: the turret holds at center and the
  * flywheel is off.
@@ -196,9 +197,10 @@ public class FloorPickupTest extends NextOpMode {
         }
         if (run != null) {
             long end = running ? System.currentTimeMillis() : runEndMs;
-            tele.add("last run", String.format(Locale.US, "%.1f s, saw %d, takes %d with %d aim(s), planned in"
-                    + " %.1f ms", (end - runStartMs) / 1000.0, FloorCommands.lastSeen().size(),
-                    FloorCommands.lastCovered().size(), FloorCommands.lastRoute().size(), FloorCommands.lastPlanMs()));
+            tele.add("last run", String.format(Locale.US, "%.1f s, %d look(s) saw %d, takes %d with %d aim(s),"
+                    + " planned in %.1f ms", (end - runStartMs) / 1000.0, FloorCommands.lastScanLooks(),
+                    FloorCommands.lastSeen().size(), FloorCommands.lastCovered().size(),
+                    FloorCommands.lastRoute().size(), FloorCommands.lastPlanMs()));
             int i = 0;
             for (Pose target : FloorCommands.lastRoute()) {
                 tele.detail("aim " + (i++), String.format(Locale.US, "%.1f, %.1f, %.0f deg",

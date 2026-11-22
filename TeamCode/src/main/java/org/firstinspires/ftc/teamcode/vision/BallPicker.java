@@ -143,6 +143,21 @@ public final class BallPicker {
         return forward >= 0 && left <= openingHalfWidth() ? COVERED : HIT;
     }
 
+    /**
+     * A turn in place at (x, y) from heading `from` to `to` (radians, the short way) keeps the footprint inside the
+     * walls with WALL_MARGIN_IN and off the hive frame at every one of TURN_SAMPLES + 1 headings (the same rule as the
+     * planner's start-turn sweep). Alliance-free: the walls and frame are symmetric.
+     */
+    public static boolean turnClear(double x, double y, double from, double to) {
+        double sweep = wrap(to - from);
+        for (int s = 0; s <= TURN_SAMPLES; s++) {
+            if (!footprintFits(x, y, from + sweep * s / TURN_SAMPLES)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** The best curve (most balls taken, then lowest score), or BallCurve.EMPTY. */
     public static BallCurve route(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls) {
         if (alliance == Alliance.RED) {
