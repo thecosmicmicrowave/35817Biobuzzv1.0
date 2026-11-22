@@ -17,8 +17,8 @@ public final class BallGeometry {
     public static double CAM_LEFT_IN = 0;
     /** Lens above the floor, inches. */
     public static double CAM_HEIGHT_IN = 7.97;
-    /** Lens tilt below horizontal, degrees. */
-    public static double CAM_PITCH_DOWN_DEG = 11.0;
+    /** Lens tilt below horizontal, degrees. Calibrated on the robot 2026-11-21 (ball 24 in from the bumper); CAD said 11. */
+    public static double CAM_PITCH_DOWN_DEG = 15.08;
     /** Pollen radius (CAD), inches. */
     public static double BALL_RADIUS_IN = 1.4;
     /** Balls farther than this from the lens (on the floor) are ignored: small angle errors grow with range. */
