@@ -35,6 +35,8 @@ public final class BallCurve {
     private final double cost;
     private final List<FloorBall> covered;
     private final List<FloorBall> grabbed;
+    /** Inches the robot drives straight backward (at robotHeading) before any start turn; 0 = none. */
+    private final double backup;
     private List<Pose> aims;
     private List<Pose> samples;
 
@@ -53,6 +55,17 @@ public final class BallCurve {
     /** As above; grabbed: the covered balls taken only by a grab zone (see grabbed()). */
     BallCurve(double[] px, double[] py, double[] tx, double[] ty, int aimCount, double cut, double handle,
               boolean startTurn, double robotHeading, double cost, List<FloorBall> covered, List<FloorBall> grabbed) {
+        this(px, py, tx, ty, aimCount, cut, handle, startTurn, robotHeading, cost, covered, grabbed, 0);
+    }
+
+    /**
+     * As above; backup: the robot first drives this far straight backward (heading robotHeading) to P0, then the
+     * start turn if any, then the curve (Fix 10). cost must already include the back-up.
+     */
+    BallCurve(double[] px, double[] py, double[] tx, double[] ty, int aimCount, double cut, double handle,
+              boolean startTurn, double robotHeading, double cost, List<FloorBall> covered, List<FloorBall> grabbed,
+              double backup) {
+        this.backup = Math.max(0, backup);
         this.grabbed = Collections.unmodifiableList(new ArrayList<>(grabbed));
         this.px = px;
         this.py = py;
@@ -108,6 +121,53 @@ public final class BallCurve {
     /** The planner's score (inches of curve + TURN_COST_IN_PER_RAD per radian turned); +inf if unscored. */
     public double cost() {
         return cost;
+    }
+
+    /** Inches of straight back-up before the start turn and the curve (0 = none). */
+    public double backup() {
+        return backup;
+    }
+
+    /**
+     * Where the stage really begins: before the back-up, backup() inches ahead of P0 along robotHeading, facing
+     * robotHeading (= P0 itself, at robotHeading, with no back-up).
+     */
+    public Pose backupStart() {
+        return new Pose(px[0] + Math.cos(robotHeading) * backup, py[0] + Math.sin(robotHeading) * backup,
+                robotHeading);
+    }
+
+    /** P0 at robotHeading: where the back-up ends, before any start turn. */
+    public Pose backupEnd() {
+        return new Pose(px[0], py[0], robotHeading);
+    }
+
+    /**
+     * Poses along the back-up from backupStart() to backupEnd(), at most BallPicker.SAMPLE_IN apart, heading =
+     * robotHeading (the robot faces forward while it backs); empty with no back-up. Not part of samples().
+     */
+    public List<Pose> backupSamples() {
+        List<Pose> out = new ArrayList<>();
+        if (isEmpty() || backup <= 0) {
+            return out;
+        }
+        int steps = Math.max(1, (int) Math.ceil(backup / BallPicker.SAMPLE_IN));
+        double cos = Math.cos(robotHeading);
+        double sin = Math.sin(robotHeading);
+        for (int s = 0; s <= steps; s++) {
+            double left = backup * (1 - (double) s / steps);
+            out.add(new Pose(px[0] + cos * left, py[0] + sin * left, robotHeading));
+        }
+        return out;
+    }
+
+    /** This curve with a back-up of `in` inches before it (P0 = where the back-up ends) and extraCost on its score. */
+    BallCurve withBackup(double in, double extraCost) {
+        if (isEmpty()) {
+            return this;
+        }
+        return new BallCurve(px, py, tx, ty, aimCount, cut, handle, startTurn, robotHeading, cost + extraCost, covered,
+                grabbed, in);
     }
 
     /** P0 with the tangent heading there (the heading the drive starts at, after any start turn). */
@@ -213,19 +273,46 @@ public final class BallCurve {
         return Math.abs(d[0] * dd[1] - d[1] * dd[0]) / (speed * speed * speed);
     }
 
-    /** Points along the whole run, at most BallPicker.SAMPLE_IN apart, heading = the tangent (for drawing). */
+    /**
+     * Points along the whole run, at most BallPicker.SAMPLE_IN apart, heading = the tangent. The SAME points the
+     * planner judged (Fix 10 follow-up: BallPicker.rest() walks these, so the safety check sees only what the planner
+     * saw): each Bezier at u = s / steps(its full controls); the last aim's Bezier only while u is short of the cut,
+     * then the cut point; the straight extension every SAMPLE_IN from the last aim, then its end.
+     */
     public List<Pose> samples() {
         if (samples == null) {
             List<Pose> out = new ArrayList<>();
             double[] p = new double[2];
             double[] d = new double[2];
             for (int seg = 0; seg < segmentCount(); seg++) {
-                double[] c = controls(seg);
+                if (seg == aimCount) {
+                    // The straight extension past the last aim.
+                    double ext = Math.hypot(px[seg + 1] - px[seg], py[seg + 1] - py[seg]);
+                    double h = Math.atan2(ty[seg], tx[seg]);
+                    for (int k = 1; ; k++) {
+                        double e = Math.min(k * BallPicker.SAMPLE_IN, ext);
+                        out.add(new Pose(px[seg] + tx[seg] * e, py[seg] + ty[seg] * e, h));
+                        if (e >= ext) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                double[] c = fullControls(seg);
                 int steps = steps(c, BallPicker.SAMPLE_IN);
+                boolean cutHere = seg == aimCount - 1 && cut < 1;
                 for (int s = seg == 0 ? 0 : 1; s <= steps; s++) {
                     double u = (double) s / steps;
+                    if (cutHere && u >= cut) {
+                        break;
+                    }
                     bezier(c, u, p);
                     derivative(c, u, d);
+                    out.add(new Pose(p[0], p[1], Math.atan2(d[1], d[0])));
+                }
+                if (cutHere) {
+                    bezier(c, cut, p);
+                    derivative(c, cut, d);
                     out.add(new Pose(p[0], p[1], Math.atan2(d[1], d[0])));
                 }
             }
@@ -259,7 +346,7 @@ public final class BallCurve {
             rg.add(new FloorBall(Field.SIZE_IN - b.x, Field.SIZE_IN - b.y));
         }
         return new BallCurve(rx, ry, rtx, rty, aimCount, cut, handle, startTurn, robotHeading + Math.PI, cost, rc,
-                rg);
+                rg, backup);
     }
 
     /** Uniform-u steps that keep samples at most stepIn apart: |B'| <= 3 * the longest control-polygon edge. */

@@ -32,7 +32,8 @@ public class BallPickerTest {
                 BallPicker.TURN_COST_IN_PER_RAD, BallPicker.MIN_RADIUS_IN, BallPicker.INTAKE_WIDTH_IN,
                 BallPicker.EDGE_GRAB_IN};
         savedMax = BallPicker.MAX_BALLS;
-        BallPicker.MERGE_IN = 3;
+        // The shipped value (Fix 9: was 3, which merged touching balls).
+        BallPicker.MERGE_IN = 2;
         BallPicker.HALF_MARGIN_IN = 2;
         BallPicker.WALL_MARGIN_IN = 1;
         BallPicker.END_PAST_IN = 3;

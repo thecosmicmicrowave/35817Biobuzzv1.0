@@ -29,19 +29,27 @@ import java.util.Map;
  * before to the point after; at the last aim, the direction from the point before. Cubic Beziers with handles
  * HANDLE * the chord, so the joints are smooth.
  * <p>
- * Search: every sequence of up to maxBalls aims. Best = most balls taken (never more than maxBalls: sweeping more is
- * not allowed), then the lowest score = curve length + TURN_COST_IN_PER_RAD * every radian the heading turns (along
+ * Search: every sequence of up to maxBalls aims. Best = most balls taken (never more than maxBalls, grab-zone takes
+ * included: holding more is over-possession), then fewest grab-zone takes, then the lowest score = curve length + TURN_COST_IN_PER_RAD * every radian the heading turns (along
  * the curve and in the start turn). A chain is out if any sample puts the robot centre over the centre line, the
  * footprint within WALL_MARGIN_IN of a wall or on the hive frame, bends tighter than MIN_RADIUS_IN, or the start turn
  * sweeps through a wall or the frame; or if any seen ball enters the footprint before it is in the intake (a bumper
  * would push it), or a ball on the other half enters the intake. Red plans as blue rotated 180 deg about the field
  * centre.
+ * <p>
+ * Back-ups (Fix 10, plan() only): a stage may start with a straight back-up of BACKUP_OPTIONS_IN inches (robot drives
+ * backward, heading kept) before its turn in place and curve; checked like the rest (backupClear()), scored as its
+ * length + BACKUP_COST_IN. The stage then plans from where the back-up ends, so its heading-line aims and turn are
+ * from there.
  */
 @Configurable
 public final class BallPicker {
 
-    /** Balls closer than this are one ball. */
-    public static double MERGE_IN = 3;
+    /**
+     * Balls closer than this are one ball (two reads of one ball). Must stay under the 2.8 in between two touching
+     * balls' centres: it was 3 until Fix 9, which merged a touching cluster the tracker had split back into one ball.
+     */
+    public static double MERGE_IN = 2;
     /** A ball must be this far inside our half. */
     public static double HALF_MARGIN_IN = 2;
     /** The footprint stays this far inside the walls (bumper clearance). */
@@ -109,11 +117,124 @@ public final class BallPicker {
     /** First-stage curves tried when one curve falls short (each the best for its set of balls). */
     public static int STAGE1_CANDIDATES = 5;
 
+    /**
+     * Fix 10: straight back-ups (inches, robot drives backward along its heading) a stage may start with, before its
+     * turn in place and curve. 0 (no back-up) is always tried as well; values <= 0 here are ignored.
+     */
+    public static double[] BACKUP_OPTIONS_IN = {6, 12};
+    /** Score for a back-up: its length plus this (the stop and reverse). */
+    public static double BACKUP_COST_IN = 6;
+
+    /**
+     * A straight back-up of `in` inches from `from` (driving backward, heading kept) is safe: at every pose at most
+     * SAMPLE_IN / FINE apart, the footprint fits the field (centre line, walls with WALL_MARGIN_IN, hive frame; not in
+     * practice mode) and no ball still on the floor (any half) is inside the footprint. The intake faces forward, so
+     * nothing is taken while backing: a ball anywhere in the footprint is a push. Blue only.
+     */
+    static boolean backupClear(Pose from, double in, List<FloorBall> floor) {
+        double h = from.heading();
+        double tx = Math.cos(h);
+        double ty = Math.sin(h);
+        // FINE points per BallCurve.backupSamples() gap (those are a subset): the same push as the safety check, finer.
+        int steps = FINE * Math.max(1, (int) Math.ceil(in / SAMPLE_IN));
+        for (int s = 0; s <= steps; s++) {
+            double back = in * s / steps;
+            double x = from.x() - tx * back;
+            double y = from.y() - ty * back;
+            if (!fits(x, y, h)) {
+                return false;
+            }
+            for (FloorBall b : floor) {
+                if (coverage(x, y, tx, ty, b.x, b.y) != CLEAR) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** The back-up lengths to try: 0, then each BACKUP_OPTIONS_IN above 0 once. */
+    private static List<Double> backupOptions() {
+        List<Double> out = new ArrayList<>();
+        out.add(0.0);
+        for (double b : BACKUP_OPTIONS_IN) {
+            if (b > TINY && !out.contains(b)) {
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Blue: stageCurves() from `from` after a straight back-up of `in` inches (0 = none): empty if the back-up is not
+     * backupClear() against the floor balls; else each curve starts where the back-up ends and carries it (its score
+     * + in + BACKUP_COST_IN).
+     */
+    private static List<BallCurve> backedCurves(Pose from, double in, List<FloorBall> seen, List<FloorBall> floor,
+                                                int most, int k) {
+        if (in <= TINY) {
+            return stageCurves(from, seen, most, k);
+        }
+        List<BallCurve> out = new ArrayList<>();
+        if (!backupClear(from, in, floor)) {
+            return out;
+        }
+        Pose backed = new Pose(from.x() - Math.cos(from.heading()) * in, from.y() - Math.sin(from.heading()) * in,
+                from.heading());
+        for (BallCurve c : stageCurves(backed, seen, most, k)) {
+            out.add(c.withBackup(in, in + BACKUP_COST_IN));
+        }
+        return out;
+    }
+
+    /**
+     * Blue: the best next stage from `from` over the balls still on the floor with `most` room: no back-up first; only
+     * if that takes fewer than the room (or nothing), each back-up option too. Best = most balls, then fewest
+     * grab-zone takes, then the lowest score (back-up included). Null if nothing can be taken.
+     */
+    private static BallCurve nextStage(Pose from, List<FloorBall> floor, int most, boolean backups) {
+        BallCurve best = null;
+        for (double in : backupOptions()) {
+            if (in > TINY && (!backups || (best != null && best.covered().size() >= most))) {
+                break;
+            }
+            List<BallCurve> c = backedCurves(from, in, floor, floor, most, 1);
+            if (c.isEmpty() || c.get(0).covered().isEmpty()) {
+                continue;
+            }
+            if (best == null || betterStage(c.get(0), best)) {
+                best = c.get(0);
+            }
+        }
+        return best;
+    }
+
+    /** Most balls, then fewest grab-zone takes, then the lowest score. */
+    private static boolean betterStage(BallCurve a, BallCurve b) {
+        if (a.covered().size() != b.covered().size()) {
+            return a.covered().size() > b.covered().size();
+        }
+        if (a.grabbed().size() != b.grabbed().size()) {
+            return a.grabbed().size() < b.grabbed().size();
+        }
+        return a.cost() < b.cost() - TIE_IN;
+    }
+
     /** Tests only: false turns off the lower-bound pruning (same answer, every sequence walked). */
     static boolean boundPruning = true;
 
     /** Safety samples are at most this far apart along the curve. */
     public static final double SAMPLE_IN = 1;
+    /**
+     * Fix 10 follow-up: near a ball the planner also checks for pushes at FINE - 1 points between two samples (so at
+     * most SAMPLE_IN / FINE = 0.25 in apart). The samples themselves are a subset of these and are exactly the points
+     * BallCurve.samples() gives (what Replanner's safety check walks), so the planner sees every push the safety
+     * check would, and brushes shorter than SAMPLE_IN too.
+     */
+    static final int FINE = 4;
+    /** "Near a ball": a ball within this of a sample (REACH + the gap to the next sample + 1 in). */
+    private static final double FINE_NEAR_IN = Math.hypot(Math.max(Field.ROBOT_FRONT_IN, Field.ROBOT_BACK_IN),
+            Field.ROBOT_SIDE_IN) + SAMPLE_IN + 1;
     /** Ball-centre aims: the nearest this many that a one-aim curve can reach. */
     static final int MAX_CANDIDATES = 8;
     /** All aims (centres first, then heading-line aims, then side-by-side midpoints). */
@@ -233,16 +354,37 @@ public final class BallPicker {
      * first curves (the best for each set of balls it takes, most balls then cheapest); every later stage starts
      * where the one before ended, facing the way it ended (it may turn in place first), and is the best curve over the
      * balls still on the floor with the hopper room left. Taken balls leave the floor; no stage may push a ball that
-     * is still there. Best plan: most balls, then fewest stages, then lowest total score. Red is blue rotated.
+     * is still there. Best plan: most balls (never more than maxBalls), then fewest grab-zone takes, then fewest
+     * stages, then lowest total score (see better()). Red is blue rotated.
      */
     public static BallPlan plan(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls) {
-        if (alliance == Alliance.RED) {
-            return planBlue(Field.rotate180(robot), rotate(seen), maxBalls).rotate180();
-        }
-        return planBlue(robot, seen, maxBalls);
+        return plan(robot, seen, alliance, maxBalls, false, true);
     }
 
-    private static BallPlan planBlue(Pose robot, List<FloorBall> seen, int maxBalls) {
+    /**
+     * As above, the INITIAL plan of a pickup (the 4-argument plan() is this): firstBackup = false, laterBackups = true.
+     * <p>
+     * firstBackup: stage 1 may start with a back-up. Off for the initial plan (Fix 10 follow-up: the camera has never
+     * seen the floor behind the robot, so an unseen ball or robot there could not be rejected); on for a re-plan
+     * mid-drive (the robot just drove over that floor; balls the tracker knows behind are still rejected).
+     * laterBackups: stages after the first may start with one (off when Replanner left balls out of the plan for being
+     * under the robot already: backing away could uncover them).
+     * <p>
+     * Back-ups (BACKUP_OPTIONS_IN): when the best single curve without one falls short, stage 1 is also tried after
+     * each back-up from the robot (its own STAGE1_CANDIDATES each; only with firstBackup); every later stage tries each
+     * back-up only when the stage without one takes fewer than the room left. A back-up costs its length +
+     * BACKUP_COST_IN, so it is only kept when it lets the plan take more balls or is cheaper.
+     */
+    public static BallPlan plan(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls, boolean firstBackup,
+                                boolean laterBackups) {
+        if (alliance == Alliance.RED) {
+            return planBlue(Field.rotate180(robot), rotate(seen), maxBalls, firstBackup, laterBackups).rotate180();
+        }
+        return planBlue(robot, seen, maxBalls, firstBackup, laterBackups);
+    }
+
+    private static BallPlan planBlue(Pose robot, List<FloorBall> seen, int maxBalls, boolean firstBackup,
+                                     boolean backups) {
         int most = Math.min(maxBalls, MAX_BALLS);
         if (most <= 0) {
             return BallPlan.EMPTY;
@@ -255,14 +397,30 @@ public final class BallPicker {
             }
         }
         int enough = Math.min(most, wanted);
-        List<BallCurve> firsts = stageCurves(robot, all, most, Math.max(1, STAGE1_CANDIDATES));
-        if (firsts.isEmpty()) {
-            return BallPlan.EMPTY;
-        }
-        BallPlan best = BallPlan.of(firsts.get(0));
-        if (firsts.get(0).covered().size() >= enough || MAX_STAGES <= 1) {
+        int k1 = Math.max(1, STAGE1_CANDIDATES);
+        List<BallCurve> firsts = stageCurves(robot, all, most, k1);
+        BallPlan best = firsts.isEmpty() ? BallPlan.EMPTY : BallPlan.of(firsts.get(0));
+        if (!firsts.isEmpty() && (firsts.get(0).covered().size() >= enough || MAX_STAGES <= 1)) {
             return best;
         }
+        best = staged(firsts, best, all, most, enough, backups);
+        // Back-ups before stage 1 (re-plans only) only when no plan without one takes enough: for more balls only,
+        // and the extra stage-1 search (3x) runs only when it can help.
+        if (firstBackup && best.covered().size() < enough) {
+            List<BallCurve> backed = new ArrayList<>();
+            for (double in : backupOptions()) {
+                if (in > TINY) {
+                    backed.addAll(backedCurves(robot, in, all, all, most, k1));
+                }
+            }
+            best = staged(backed, best, all, most, enough, backups);
+        }
+        return best;
+    }
+
+    /** Each first stage followed by greedy next stages (nextStage) up to MAX_STAGES; the best of them and `best`. */
+    private static BallPlan staged(List<BallCurve> firsts, BallPlan best, List<FloorBall> all, int most, int enough,
+                                   boolean backups) {
         for (BallCurve first : firsts) {
             List<BallCurve> stages = new ArrayList<>();
             stages.add(first);
@@ -270,38 +428,156 @@ public final class BallPicker {
             int taken = first.covered().size();
             while (stages.size() < MAX_STAGES && taken < enough) {
                 BallCurve last = stages.get(stages.size() - 1);
-                List<BallCurve> next = stageCurves(last.end(), left, most - taken, 1);
-                if (next.isEmpty() || next.get(0).covered().isEmpty()) {
+                BallCurve next = nextStage(last.end(), left, most - taken, backups);
+                if (next == null) {
                     break;
                 }
-                stages.add(next.get(0));
-                left = without(left, next.get(0).covered());
-                taken += next.get(0).covered().size();
+                stages.add(next);
+                left = without(left, next.covered());
+                taken += next.covered().size();
             }
             BallPlan candidate = new BallPlan(stages);
-            if (better(candidate, best)) {
+            if (better(candidate, best, most)) {
                 best = candidate;
             }
         }
         return best;
     }
 
-    /** Most balls, then fewest grab-zone takes (see GRAB_AHEAD_IN), then fewest stages, then the lowest score. */
-    private static boolean better(BallPlan a, BallPlan b) {
-        int na = a.covered().size();
-        int nb = b.covered().size();
-        if (na != nb) {
-            return na > nb;
+    /**
+     * Most balls (never more than maxBalls: compareCounts), then fewest grab-zone takes (see GRAB_AHEAD_IN), then
+     * fewest stages (a back-up before stage 1 counts as one more: stops()), then the lowest score.
+     */
+    private static boolean better(BallPlan a, BallPlan b, int maxBalls) {
+        int byCount = compareCounts(a.covered().size(), b.covered().size(), maxBalls);
+        if (byCount != 0) {
+            return byCount > 0;
         }
         int ga = grabs(a);
         int gb = grabs(b);
         if (ga != gb) {
             return ga < gb;
         }
-        if (a.stageCount() != b.stageCount()) {
-            return a.stageCount() < b.stageCount();
+        if (stops(a) != stops(b)) {
+            return stops(a) < stops(b);
         }
         return a.cost() < b.cost() - TIE_IN;
+    }
+
+    /**
+     * The stage count, plus one if stage 1 starts with a back-up (Fix 10: a stop and reverse of its own, like a stage
+     * boundary; a later stage's back-up comes at a stop that is already there). So backing up first never wins on
+     * "fewer stages" alone: it must take more balls or be cheaper.
+     */
+    private static int stops(BallPlan plan) {
+        return plan.stageCount() + (plan.isEmpty() || plan.stages().get(0).backup() <= 0 ? 0 : 1);
+    }
+
+    /**
+     * The first key of the planner's order for a pickup taking takenA vs takenB balls (grab-zone takes included) with
+     * room for maxBalls. More than maxBalls is never allowed (holding 5 is over-possession, a yellow card): such a
+     * count ranks below every allowed one, however few. Among allowed counts, more first. Above 0: A ranks above B;
+     * 0: equal (both allowed and the same, or both over).
+     */
+    public static int compareCounts(int takenA, int takenB, int maxBalls) {
+        boolean okA = takenA <= maxBalls;
+        boolean okB = takenB <= maxBalls;
+        if (okA != okB) {
+            return okA ? 1 : -1;
+        }
+        return okA ? Integer.compare(takenA, takenB) : 0;
+    }
+
+    /** What the rest of a plan does against some balls (see rest()). */
+    public static final class Rest {
+        /** Balls it takes (the opening, or a grab zone where it turns in place or stops), in order. */
+        public final List<FloorBall> taken;
+        /** Balls it pushes before taking them (under a bumper), or a ball on the other half it would take. */
+        public final List<FloorBall> bumped;
+
+        Rest(List<FloorBall> taken, List<FloorBall> bumped) {
+            this.taken = Collections.unmodifiableList(taken);
+            this.bumped = Collections.unmodifiableList(bumped);
+        }
+    }
+
+    /**
+     * The rest of this plan, from sample fromSample of stage `stage` on (the samples of BallCurve.samples(); every
+     * later stage whole), judged against these balls with the planner's rules: at each sample a ball whose centre is
+     * in the opening is taken, one elsewhere in the footprint is pushed; where a stage turns in place (only if its
+     * start is still ahead) and where it stops, the grab zone takes too. A ball counts once (taken or pushed, first
+     * come). A ball on the other half in the opening or grab zone is pushed. A stage's back-up (only if its start is
+     * still ahead) takes nothing and pushes any ball in the footprint. For Replanner's safety check.
+     */
+    public static Rest rest(BallPlan plan, int stage, int fromSample, List<FloorBall> balls, Alliance alliance) {
+        return rest(plan, stage, fromSample, false, balls, alliance);
+    }
+
+    /** As above; backupDone: stage `stage` has already done its back-up (later stages still walk theirs). */
+    public static Rest rest(BallPlan plan, int stage, int fromSample, boolean backupDone, List<FloorBall> balls,
+                            Alliance alliance) {
+        List<FloorBall> left = new ArrayList<>(balls);
+        List<FloorBall> taken = new ArrayList<>();
+        List<FloorBall> bumped = new ArrayList<>();
+        List<BallCurve> stages = plan.stages();
+        for (int k = Math.max(0, stage); k < stages.size(); k++) {
+            BallCurve c = stages.get(k);
+            int from = k == stage ? Math.max(0, fromSample) : 0;
+            if (from == 0 && !(k == stage && backupDone)) {
+                // The back-up (if any, and still ahead): nothing is taken backing, any ball in the footprint is pushed.
+                for (Pose p : c.backupSamples()) {
+                    double tx = Math.cos(p.heading());
+                    double ty = Math.sin(p.heading());
+                    for (int i = 0; i < left.size(); i++) {
+                        FloorBall b = left.get(i);
+                        if (coverage(p.x(), p.y(), tx, ty, b.x, b.y) != CLEAR) {
+                            bumped.add(b);
+                            left.remove(i--);
+                        }
+                    }
+                }
+            }
+            if (c.startTurn() && from == 0) {
+                Pose s = c.start();
+                double h0 = c.robotHeading();
+                double sweep = wrap(s.heading() - h0);
+                int steps = 3 * TURN_SAMPLES;
+                for (int i = 0; i <= steps; i++) {
+                    restPose(s.x(), s.y(), h0 + sweep * i / steps, true, alliance, left, taken, bumped);
+                }
+            }
+            List<Pose> samples = c.samples();
+            for (int i = from; i < samples.size(); i++) {
+                Pose p = samples.get(i);
+                restPose(p.x(), p.y(), p.heading(), false, alliance, left, taken, bumped);
+            }
+            Pose e = c.end();
+            restPose(e.x(), e.y(), e.heading(), true, alliance, left, taken, bumped);
+        }
+        return new Rest(taken, bumped);
+    }
+
+    private static void restPose(double x, double y, double h, boolean grab, Alliance alliance,
+                                 List<FloorBall> left, List<FloorBall> taken, List<FloorBall> bumped) {
+        double tx = Math.cos(h);
+        double ty = Math.sin(h);
+        for (int i = 0; i < left.size(); i++) {
+            FloorBall b = left.get(i);
+            int c = coverage(x, y, tx, ty, b.x, b.y);
+            boolean ours = ballOnOurHalf(alliance, b.x);
+            List<FloorBall> into;
+            if (c == COVERED) {
+                into = ours ? taken : bumped;
+            } else if (c == HIT) {
+                into = bumped;
+            } else if (grab && inGrabZone(x, y, tx, ty, b.x, b.y)) {
+                into = ours ? taken : bumped;
+            } else {
+                continue;
+            }
+            into.add(b);
+            left.remove(i--);
+        }
     }
 
     private static int grabs(BallPlan plan) {
@@ -812,6 +1088,9 @@ public final class BallPicker {
         final double[] dd = new double[2];
         final int[] near;
         private int nearCount;
+        /** ballNear(): the near balls (indices into near) close to the last sample. */
+        final int[] close;
+        private int closeCount;
         /** Set by the piece evaluators. */
         long pieceCover;
         long pieceHit;
@@ -883,6 +1162,7 @@ public final class BallPicker {
             }
             wanted = w;
             near = new int[n];
+            close = new int[n];
             aimBalls = new long[m + 1];
             double half = openingHalfWidth();
             for (int i = 1; i <= m; i++) {
@@ -1317,6 +1597,59 @@ public final class BallPicker {
         }
 
         /**
+         * Some near ball within FINE_NEAR_IN of (x, y): the next stretch is walked at the fine spacing too, for those
+         * balls only (close[0..closeCount-1], indices into near[]; only they can reach the footprint before the next
+         * sample).
+         */
+        private boolean ballNear(double x, double y) {
+            closeCount = 0;
+            double r2 = FINE_NEAR_IN * FINE_NEAR_IN;
+            for (int n = 0; n < nearCount; n++) {
+                int j = near[n];
+                double dx = bx[j] - x;
+                double dy = by[j] - y;
+                if (dx * dx + dy * dy <= r2) {
+                    close[closeCount++] = n;
+                }
+            }
+            return closeCount > 0;
+        }
+
+        /**
+         * A FINE point between two samples: only pushes count (a near ball not yet taken by this piece and in the
+         * footprint but not in the intake, or a ball on the other half in the intake). Takes still come from the
+         * samples alone, so the balls taken and where the run ends are as before; the fine points only reject more.
+         */
+        private void fineTouch(double x, double y, double tx, double ty) {
+            for (int q = 0; q < closeCount; q++) {
+                int j = near[close[q]];
+                long bit = 1L << j;
+                if ((pieceCover & bit) != 0) {
+                    continue;
+                }
+                int c = coverage(x, y, tx, ty, bx[j], by[j]);
+                if (c == HIT || (c == COVERED && (wanted & bit) == 0)) {
+                    pieceHit |= bit;
+                }
+            }
+        }
+
+        /** fineTouch() for the end piece: a push at index s (by sample s) unless the ball is already taken. */
+        private void fineRecord(int s, double x, double y, double tx, double ty, int[] takenIdx, int[] hitIdx) {
+            for (int q = 0; q < closeCount; q++) {
+                int n = close[q];
+                if (takenIdx[n] >= 0 || hitIdx[n] >= 0) {
+                    continue;
+                }
+                int j = near[n];
+                int cov = coverage(x, y, tx, ty, bx[j], by[j]);
+                if (cov == HIT || (cov == COVERED && (wanted >> j & 1) == 0)) {
+                    hitIdx[n] = s;
+                }
+            }
+        }
+
+        /**
          * The robot at (x, y) facing (tx, ty) with the intake running and (about to be) stopped or turning in place:
          * a near ball not yet taken or pushed in its grab zone is taken too (pieceCover and pieceGrab) if wanted, or
          * pushed into the intake (pieceHit: rejected) if it is on the other half.
@@ -1356,7 +1689,20 @@ public final class BallPicker {
             double lastX = 0;
             double lastY = 0;
             double lastH = 0;
+            boolean nearPrev = false;
             for (int s = 0; s <= steps; s++) {
+                if (s > 0 && nearPrev) {
+                    // Fine points between the last sample and this one (a ball is close): pushes only.
+                    for (int j = 1; j < FINE; j++) {
+                        double fu = ((s - 1) * FINE + j) / (double) (steps * FINE);
+                        BallCurve.bezier(c, fu, p);
+                        BallCurve.derivative(c, fu, d);
+                        double sp = Math.hypot(d[0], d[1]);
+                        if (sp >= TINY) {
+                            fineTouch(p[0], p[1], d[0] / sp, d[1] / sp);
+                        }
+                    }
+                }
                 double u = (double) s / steps;
                 BallCurve.bezier(c, u, p);
                 BallCurve.derivative(c, u, d);
@@ -1369,6 +1715,7 @@ public final class BallPicker {
                     return Double.POSITIVE_INFINITY;
                 }
                 touch(p[0], p[1], d[0] / speed, d[1] / speed);
+                nearPrev = ballNear(p[0], p[1]);
                 if (s > 0) {
                     length += Math.hypot(p[0] - lastX, p[1] - lastY);
                     double dh = Math.abs(wrap(h - lastH));
@@ -1424,12 +1771,26 @@ public final class BallPicker {
             double lastX = 0;
             double lastY = 0;
             double lastH = 0;
+            boolean nearPrev = false;
             for (int s = 0; s <= steps; s++) {
+                if (s > 0 && nearPrev) {
+                    // Fine points before sample s (a ball is close): pushes only, counted by sample s.
+                    for (int j = 1; j < FINE; j++) {
+                        double fu = ((s - 1) * FINE + j) / (double) (steps * FINE);
+                        BallCurve.bezier(c, fu, p);
+                        BallCurve.derivative(c, fu, d);
+                        double sp = Math.hypot(d[0], d[1]);
+                        if (sp >= TINY) {
+                            fineRecord(s, p[0], p[1], d[0] / sp, d[1] / sp, takenIdx, hitIdx);
+                        }
+                    }
+                }
                 double u = (double) s / steps;
                 BallCurve.bezier(c, u, p);
                 BallCurve.derivative(c, u, d);
                 double speed = Math.hypot(d[0], d[1]);
                 double h = Math.atan2(d[1], d[0]);
+                nearPrev = ballNear(p[0], p[1]);
                 boolean cusp = false;
                 if (s > 0) {
                     run[s] = run[s - 1] + Math.hypot(p[0] - lastX, p[1] - lastY);
@@ -1460,14 +1821,16 @@ public final class BallPicker {
                 double frac = run[e] > run[e - 1] ? (endAt - run[e - 1]) / (run[e] - run[e - 1]) : 1;
                 pieceCut = Math.min(1, Math.max(TINY, (e - 1 + Math.max(0, Math.min(1, frac))) / steps));
                 pieceExt = 0;
-                masks(takenIdx, hitIdx, e);
-                // The robot stops here with the intake on: its grab zone is taken too.
                 BallCurve.bezier(c, pieceCut, p);
                 BallCurve.derivative(c, pieceCut, d);
                 double sp = Math.hypot(d[0], d[1]);
                 if (sp < TINY) {
                     return Double.POSITIVE_INFINITY;
                 }
+                // The stop point is one of BallCurve.samples() too: a push there counts.
+                fineRecord(e, p[0], p[1], d[0] / sp, d[1] / sp, takenIdx, hitIdx);
+                masks(takenIdx, hitIdx, e);
+                // The robot stops here with the intake on: its grab zone is taken too.
                 grab(p[0], p[1], d[0] / sp, d[1] / sp);
                 return endAt + TURN_COST_IN_PER_RAD * turnedTo[e];
             }
@@ -1479,13 +1842,22 @@ public final class BallPicker {
             int s = steps;
             double ext = 0;
             while (length + ext < endAt && ext < MAX_EXTENSION_IN) {
-                ext = Math.min(Math.min(ext + SAMPLE_IN, endAt - length), MAX_EXTENSION_IN);
+                // Every SAMPLE_IN from the aim (the points BallCurve.samples() gives), the last one clipped.
+                double grid = (Math.floor(ext / SAMPLE_IN + 1e-9) + 1) * SAMPLE_IN;
+                double was = ext;
+                ext = Math.min(Math.min(grid, endAt - length), MAX_EXTENSION_IN);
                 double x = c[6] + t[0] * ext;
                 double y = c[7] + t[1] * ext;
                 if (!fits(x, y, h)) {
                     return Double.POSITIVE_INFINITY;
                 }
                 s++;
+                if (ballNear(c[6] + t[0] * was, c[7] + t[1] * was)) {
+                    for (int j = 1; j < FINE; j++) {
+                        double fe = was + (ext - was) * j / FINE;
+                        fineRecord(s, c[6] + t[0] * fe, c[7] + t[1] * fe, t[0], t[1], takenIdx, hitIdx);
+                    }
+                }
                 record(s, length + ext, x, y, t[0], t[1], takenAt, takenIdx, hitIdx);
                 endAt = Math.max(endAt, endFor(takenAt, takenIdx, length + ext, target));
             }

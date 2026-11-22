@@ -204,7 +204,15 @@ public class FloorPickupTest extends NextOpMode {
             FieldDrawing.circle(ball.x, ball.y, BALL_DRAW_RADIUS_IN, COVERED_COLOR);
         }
         for (int s = 0; s < stages.size(); s++) {
-            drawCurve(stages.get(s).samples(), s == 0 ? ROUTE_COLOR : STAGE2_COLOR);
+            String color = s == 0 ? ROUTE_COLOR : STAGE2_COLOR;
+            BallCurve stage = stages.get(s);
+            if (stage.backup() > 0) {
+                // The straight back-up, in the stage colour.
+                Pose a = stage.backupStart();
+                Pose b = stage.backupEnd();
+                FieldDrawing.line(a.x(), a.y(), b.x(), b.y(), color);
+            }
+            drawCurve(stage.samples(), color);
         }
     }
 
@@ -262,11 +270,18 @@ public class FloorPickupTest extends NextOpMode {
                     + " planned in %.1f ms, %d re-plan(s) while driving", (end - runStartMs) / 1000.0,
                     FloorCommands.lastScanLooks(), FloorCommands.lastSeen().size(), FloorCommands.lastCovered().size(),
                     FloorCommands.lastRoute().size(), FloorCommands.lastPlanMs(), FloorCommands.lastReplans()));
+            String why = FloorCommands.lastSafetyReason();
+            tele.add("safety", String.format(Locale.US, "%d safety re-plan(s)%s", FloorCommands.lastSafetyReplans(),
+                    why.isEmpty() ? "" : " (last: " + why + ")"));
             int line = 0;
             for (String camera : FloorCommands.lastWatchLines()) {
                 tele.detail("run camera " + (line++), camera);
             }
             int i = 0;
+            for (String stage : FloorCommands.stageLines(FloorCommands.lastStages())) {
+                tele.detail("run stage " + (i++), stage);
+            }
+            i = 0;
             for (Pose target : FloorCommands.lastRoute()) {
                 tele.detail("aim " + (i++), String.format(Locale.US, "%.1f, %.1f, %.0f deg",
                         target.x(), target.y(), Math.toDegrees(target.heading())));
@@ -274,9 +289,12 @@ public class FloorPickupTest extends NextOpMode {
             showReasons(FloorCommands.lastSeen(), FloorCommands.lastReasons());
         }
         if (!running) {
-            tele.add("preview", "saw " + previewSeen.size() + ", takes " + previewCurve.covered().size()
-                    + " with " + previewCurve.stageCount() + " path(s)"
+            tele.add("preview", "saw " + previewSeen.size() + ", takes " + previewCurve.covered().size()                    + " with " + previewCurve.stageCount() + " path(s)"
                     + String.format(Locale.US, ", plan %.1f ms", previewPlanMs));
+            int st = 0;
+            for (String stage : FloorCommands.stageLines(previewCurve.stages())) {
+                tele.detail("preview stage " + (st++), stage);
+            }
             showReasons(previewSeen, previewReasons);
             if (finder instanceof LimelightBallFinder) {
                 int i = 0;

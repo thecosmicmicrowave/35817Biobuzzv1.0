@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 
 import org.firstinspires.ftc.teamcode.autos.StepMarks;
+import org.firstinspires.ftc.teamcode.commands.FloorCommands;
 import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.sim.FloorPickupSim;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
@@ -61,6 +62,8 @@ public class FloorPickupSimTest {
         Field.FRAME_MAX_X = savedFrame[1];
         Field.FRAME_MIN_Y = savedFrame[2];
         Field.FRAME_MAX_Y = savedFrame[3];
+        // A practice-mode sim leaves it on: never into the next test.
+        BallPicker.practice = false;
     }
 
     /** One run's step sink, per-tick watcher and the plan it reported. */
@@ -83,6 +86,8 @@ public class FloorPickupSimTest {
         String[] watchLines;
         int[] stages;
         double[][] lastCovered;
+        String safety;
+        String[] stageLines;
 
         @Override
         public synchronized void accept(String id, String event) {
@@ -144,6 +149,8 @@ public class FloorPickupSimTest {
         Object savedStages = AutoSimTest.swapIn(FloorPickupSim.STAGES_KEY, null);
         Object savedLast = AutoSimTest.swapIn(FloorPickupSim.LAST_COVERED_KEY, null);
         Object savedWatch = AutoSimTest.swapIn(FloorPickupSim.WATCH_KEY, null);
+        Object savedSafety = AutoSimTest.swapIn(FloorPickupSim.SAFETY_KEY, null);
+        Object savedLines = AutoSimTest.swapIn(FloorPickupSim.STAGE_LINES_KEY, null);
         OpModeRunResult result;
         try {
             result = watch.sim.runner(sim, dt -> watch.afterStep())
@@ -157,7 +164,11 @@ public class FloorPickupSimTest {
             watch.stages = (int[]) OpMode.blackboard.get(FloorPickupSim.STAGES_KEY);
             watch.lastCovered = (double[][]) OpMode.blackboard.get(FloorPickupSim.LAST_COVERED_KEY);
             watch.watchLines = (String[]) OpMode.blackboard.get(FloorPickupSim.WATCH_KEY);
+            watch.safety = (String) OpMode.blackboard.get(FloorPickupSim.SAFETY_KEY);
+            watch.stageLines = (String[]) OpMode.blackboard.get(FloorPickupSim.STAGE_LINES_KEY);
         } finally {
+            AutoSimTest.putBack(FloorPickupSim.SAFETY_KEY, savedSafety);
+            AutoSimTest.putBack(FloorPickupSim.STAGE_LINES_KEY, savedLines);
             AutoSimTest.putBack(StepMarks.SINK_KEY, savedSteps);
             AutoSimTest.putBack(FloorPickupSim.ROUTE_KEY, savedRoute);
             AutoSimTest.putBack(FloorPickupSim.END_KEY, savedEnd);
@@ -615,6 +626,36 @@ public class FloorPickupSimTest {
         assertDroveTheCurve("PracticeStages", watch, FloorPickupSim.Stages.BALLS, 4);
     }
 
+    /**
+     * Fix 10, the robot case (practice tiles): the left pair, a back-up, then the right pair. The true track takes
+     * exactly 4 through the intake (grab zone at a hold counted), pushes none.
+     */
+    @Test
+    public void tightPairsTakeFourWithABackUpBetweenStagesInPracticeMode() {
+        Class<?>[] sims = {FloorPickupSim.PracticeTight.class, FloorPickupSim.PracticeTight40.class};
+        double[][] starts = {FloorPickupSim.PracticeTight.START, FloorPickupSim.PracticeTight40.START};
+        for (int k = 0; k < sims.length; k++) {
+            @SuppressWarnings("unchecked")
+            Class<? extends FloorPickupSim> sim = (Class<? extends FloorPickupSim>) sims[k];
+            String name = sim.getSimpleName();
+            Watch watch = run(sim, starts[k]);
+            System.out.println(name + ": " + watch.stages.length + " stage(s), takes " + watch.covered.length
+                    + ", safety " + watch.safety);
+            assertEquals(name + ": balls taken", 4, watch.covered.length);
+            assertEquals(name + ": stages", 2, watch.stages.length);
+            assertDroveTheCurve(name, watch, FloorPickupSim.PracticeTight.BALLS, 4);
+            TrueTrack track = new TrueTrack(watch, FloorPickupSim.PracticeTight.BALLS);
+            assertEquals(name + ": true track takes", 4, track.count);
+            assertTrue(name + ": " + track.bump, track.bump == null);
+            // The plan driven last (no re-plan here): stage 2 starts with the back-up.
+            String lines = java.util.Arrays.toString(watch.stageLines);
+            System.out.println(name + ": stages " + lines);
+            assertEquals(name + ": re-plans", 0, watch.scan[2] + watch.scan[3]);
+            assertEquals(name + ": " + lines, 2, watch.stageLines.length);
+            assertTrue(name + ": " + lines, watch.stageLines[1].startsWith("2: back "));
+        }
+    }
+
     @Test
     public void pickUpSweepsAColumnAheadInOneNearStraightPass() {
         Watch watch = run(FloorPickupSim.Column.class, FloorPickupSim.Column.START);
@@ -625,5 +666,117 @@ public class FloorPickupSimTest {
         }
         System.out.printf(Locale.US, "Column: %d aim(s), planned turning %.1f deg%n", watch.route.length, turned);
         assertTrue("aims " + watch.route.length + ", turning " + turned, watch.route.length == 1 || turned < 10);
+    }
+
+    /**
+     * What the TRUE track takes of these field balls (the same rules as assertDroveTheCurve: the opening at every
+     * tick; the grab zone where the robot holds after the drive began) and the first ball it pushes, or null.
+     */
+    private static final class TrueTrack {
+        final boolean[] taken;
+        int count;
+        String bump;
+
+        TrueTrack(Watch watch, double[][] balls) {
+            taken = new boolean[balls.length];
+            for (double[] s : watch.samples) {
+                double tx = Math.cos(s[2]);
+                double ty = Math.sin(s[2]);
+                for (int i = 0; i < balls.length; i++) {
+                    if (taken[i]) {
+                        continue;
+                    }
+                    int c = BallPicker.coverage(s[0], s[1], tx, ty, balls[i][0], balls[i][1]);
+                    if (c == BallPicker.HIT && bump == null) {
+                        bump = String.format(Locale.US, "ball (%.1f, %.1f) bumped at (%.2f, %.2f, %.1f deg)",
+                                balls[i][0], balls[i][1], s[0], s[1], Math.toDegrees(s[2]));
+                    }
+                    taken[i] = c == BallPicker.COVERED;
+                }
+            }
+            int began = driveBeganIndex(watch, watch.samples.get(0));
+            for (int k = began; k < watch.samples.size(); k++) {
+                if (k != watch.samples.size() - 1 && watch.speedAt(k) >= 1) {
+                    continue;
+                }
+                double[] s = watch.samples.get(k);
+                for (int i = 0; i < balls.length; i++) {
+                    if (!taken[i] && BallPicker.inGrabZone(s[0], s[1], Math.cos(s[2]), Math.sin(s[2]), balls[i][0],
+                            balls[i][1])) {
+                        taken[i] = true;
+                    }
+                }
+            }
+            for (boolean t : taken) {
+                count += t ? 1 : 0;
+            }
+        }
+    }
+
+    private static double[][] concat(double[][] a, double[][] b) {
+        double[][] out = new double[a.length + b.length][];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    /** Prints and checks one cluster run: true takes, cluster balls taken, bumps, re-plans; returns the true track. */
+    private static TrueTrack clusterRun(String name, Watch watch, double[][] balls, double[][] cluster) {
+        double[][] all = concat(balls, cluster);
+        TrueTrack t = new TrueTrack(watch, all);
+        int fromCluster = 0;
+        for (int i = balls.length; i < all.length; i++) {
+            fromCluster += t.taken[i] ? 1 : 0;
+        }
+        System.out.printf(Locale.US, "%s: true track takes %d, %d of the cluster; plan counts %d; re-plans %d,"
+                        + " safety re-plans %d (%s); %s; end (%.1f, %.1f)%n",
+                name, t.count, fromCluster, watch.covered == null ? -1 : watch.covered.length, watch.scan[2],
+                watch.scan[3], watch.safety == null || watch.safety.isEmpty() ? "-" : watch.safety,
+                t.bump == null ? "no bumps" : t.bump, watch.sim.pedroX(), watch.sim.pedroY());
+        assertTrue(name + ": true track takes " + t.count + " > 4 (over-possession)", t.count <= 4);
+        // Frames captured faster than BallTracker.MAX_LOOK_SPEED_IN_S are dropped as blurred: where the camera goes
+        // blind on the drive, and where it sees again.
+        StringBuilder blind = new StringBuilder();
+        boolean fast = false;
+        for (int k = 0; k < watch.samples.size(); k++) {
+            boolean now = watch.speedAt(k) > org.firstinspires.ftc.teamcode.vision.BallTracker.MAX_LOOK_SPEED_IN_S;
+            if (now != fast) {
+                double[] s = watch.samples.get(k);
+                blind.append(String.format(Locale.US, " %s at (%.1f, %.1f)", now ? "blind" : "sees", s[0], s[1]));
+                fast = now;
+            }
+        }
+        System.out.println(name + ": camera speed gate:" + (blind.length() == 0 ? " never blind" : blind));
+        assertTrue(name + ": routine-end never came", watch.ended);
+        assertTrue(name + ": " + t.bump, t.bump == null);
+        assertEquals(name + ": ticks past a wall (" + watch.firstBad + ")", 0, watch.ticksPastWall);
+        assertEquals(name + ": ticks on the hive frame (" + watch.firstBad + ")", 0, watch.ticksOnFrame);
+        assertTrue(name + ": crossed to red", watch.minX >= MIN_X);
+        return t;
+    }
+
+    @Test
+    public void aClusterSeenAsOneBallFarAwayIsAvoidedOnceItSplits() {
+        Watch watch = run(FloorPickupSim.Cluster.class, FloorPickupSim.Cluster.START);
+        TrueTrack t = clusterRun("Cluster", watch, FloorPickupSim.Cluster.BALLS, FloorPickupSim.Cluster.CLUSTER);
+        assertEquals("Cluster: true-track takes", 4, t.count);
+        for (int i = 0; i < FloorPickupSim.Cluster.CLUSTER.length; i++) {
+            assertTrue("Cluster: took a cluster ball", !t.taken[FloorPickupSim.Cluster.BALLS.length + i]);
+        }
+        assertTrue("Cluster: safety re-plans " + watch.scan[3], watch.scan[3] >= 1);
+        assertEquals("extras", watch.safety);
+    }
+
+    @Test
+    public void aClusterSeenAsOneBallWithNoWayAroundStopsShort() {
+        Watch watch = run(FloorPickupSim.ClusterNoSide.class, FloorPickupSim.Cluster.START);
+        TrueTrack t = clusterRun("ClusterNoSide", watch, FloorPickupSim.ClusterNoSide.BALLS,
+                FloorPickupSim.Cluster.CLUSTER);
+        // No 4-ball plan exists once the cluster splits (taking it at all takes it whole): stop short, cluster left.
+        for (int i = 0; i < FloorPickupSim.Cluster.CLUSTER.length; i++) {
+            assertTrue("ClusterNoSide: took a cluster ball", !t.taken[FloorPickupSim.ClusterNoSide.BALLS.length + i]);
+        }
+        assertTrue("ClusterNoSide: safety re-plans " + watch.scan[3] + " (" + watch.safety + ")",
+                watch.scan[3] >= 1 || (watch.safety != null && watch.safety.contains("held")));
     }
 }

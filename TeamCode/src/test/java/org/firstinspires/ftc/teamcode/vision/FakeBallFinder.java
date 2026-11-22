@@ -36,6 +36,41 @@ public class FakeBallFinder implements BallFinder {
                 && Math.abs(bearing) <= Math.toRadians(VIEW_HALF_DEG);
     }
 
+    /**
+     * Touching clusters (Fix 9, the robot report): each is seen as ONE ball at its middle while the lens is farther
+     * than revealRangeIn from that middle, and as its own balls once closer (the detector splits it up close).
+     */
+    public final List<List<FloorBall>> clusters = new ArrayList<>();
+    /** Lens-to-cluster-middle range under which a cluster shows its balls, inches. */
+    public double revealRangeIn = 30;
+
+    /** The balls as the camera at this pose would report them: balls, then each cluster (one or its balls). */
+    public List<FloorBall> visible(Pose robot) {
+        List<FloorBall> out = new ArrayList<>(balls);
+        double lensX = robot.x() + BallGeometry.CAM_FORWARD_IN * Math.cos(robot.heading());
+        double lensY = robot.y() + BallGeometry.CAM_FORWARD_IN * Math.sin(robot.heading());
+        for (List<FloorBall> c : clusters) {
+            FloorBall mid = middle(c);
+            if (Math.hypot(mid.x - lensX, mid.y - lensY) > revealRangeIn) {
+                out.add(mid);
+            } else {
+                out.addAll(c);
+            }
+        }
+        return out;
+    }
+
+    /** A cluster's middle (the mean of its balls). */
+    public static FloorBall middle(List<FloorBall> c) {
+        double x = 0;
+        double y = 0;
+        for (FloorBall b : c) {
+            x += b.x;
+            y += b.y;
+        }
+        return new FloorBall(x / c.size(), y / c.size());
+    }
+
     /** startLook(): polls a look takes to finish (1 = done on the first poll). */
     public int pollsPerLook = 1;
     /** Polls of incremental looks so far. */
@@ -119,12 +154,13 @@ public class FakeBallFinder implements BallFinder {
                 lastCapture[0] = capture;
                 watchFrames++;
                 Pose then = truth.poseAt(capture);
+                List<FloorBall> shown = visible(then);
                 if (!cameraView) {
-                    tracker.addPlaced(capture, new ArrayList<>(balls));
+                    tracker.addPlaced(capture, shown);
                     return;
                 }
                 List<double[]> boxes = new ArrayList<>();
-                for (FloorBall ball : balls) {
+                for (FloorBall ball : shown) {
                     if (inView(then, ball)) {
                         double[] a = BallGeometry.toAngles(ball, then);
                         if (a != null) {
@@ -166,7 +202,7 @@ public class FakeBallFinder implements BallFinder {
             return null;
         }
         List<FloorBall> out = new ArrayList<>();
-        for (FloorBall ball : balls) {
+        for (FloorBall ball : visible(robotPose)) {
             if (!cameraView || inView(robotPose, ball)) {
                 out.add(ball);
             }

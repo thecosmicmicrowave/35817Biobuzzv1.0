@@ -196,10 +196,11 @@ final class FloorPickup {
                     : FloorCommands.stage(robot, stage, gaveUp)));
         }
         final boolean[] switched = {false};
+        final boolean[] held = {false};
         // Checked in execute, not done(): Ivy asks done() more than once a loop.
         Command check = Command.build()
                 .setExecute(() -> {
-                    if (switched[0] || gaveUp[0]) {
+                    if (switched[0] || held[0] || gaveUp[0]) {
                         return;
                     }
                     long t0 = System.nanoTime();
@@ -210,11 +211,27 @@ final class FloorPickup {
                         FloorCommands.recordReplan(next, replanner.allCovered(), seen, replanner.replans(),
                                 (System.nanoTime() - t0) / 1e6);
                         FloorCommands.recordWatch(watch.lines());
+                    } else if (replanner.held()) {
+                        // The rest would take extras or push a ball and no valid plan is left: stop here, short of
+                        // them (the race cancels the stage).
+                        held[0] = true;
+                        gaveUp[0] = true;
                     }
+                    FloorCommands.recordSafety(replanner.safetyReplans(),
+                            replanner.safetyReason() + (held[0] ? " -> held" : ""));
                 })
-                .setDone(() -> switched[0]);
+                .setDone(() -> switched[0] || held[0]);
         return sequential(steps.toArray(new Command[0])).raceWith(check)
-                .then(Commands.lazy(() -> switched[0] ? stages() : Commands.instant(() -> { })));
+                .then(Commands.lazy(() -> {
+                    if (held[0]) {
+                        // Cancelling the stage does not stop Pedro: hold the live pose ourselves.
+                        return Commands.instant(() -> {
+                            LimitedMecanum.maxPower = 1;
+                            robot.follower().hold(robot.pose());
+                        });
+                    }
+                    return switched[0] ? stages() : Commands.instant(() -> { });
+                }));
     }
 
     private static long nowMs() {

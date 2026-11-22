@@ -36,8 +36,12 @@ public class FloorPickupSim extends NextOpModeSim {
     public static final String END_KEY = "biobuzz.sim.floor.end";
     public static final String POINTS_KEY = "biobuzz.sim.floor.points";
     public static final String COVERED_KEY = "biobuzz.sim.floor.covered";
-    /** int[] {scan looks, balls seen, plans switched to while driving}. */
+    /** int[] {scan looks, balls seen, plans switched to while driving, safety re-plans}. */
     public static final String SCAN_KEY = "biobuzz.sim.floor.scan";
+    /** String: why the last safety re-plan or hold came ("" = none). */
+    public static final String SAFETY_KEY = "biobuzz.sim.floor.safety";
+    /** Fix 10: the driven plan's stage lines (FloorCommands.stageLines: back-ups, turns, balls). */
+    public static final String STAGE_LINES_KEY = "biobuzz.sim.floor.stagelines";
     /** String[]: the camera watch's telemetry lines at the end. */
     public static final String WATCH_KEY = "biobuzz.sim.floor.watch";
     /** int[]: aim points per stage. */
@@ -159,6 +163,54 @@ public class FloorPickupSim extends NextOpModeSim {
         }
     }
 
+    /**
+     * Fix 9, the robot report: three balls in a column ahead and, past them, three touching balls side by side that
+     * the camera sees as ONE ball until the lens is within REVEAL_IN of them. A lone ball up and to the right gives a
+     * 4-ball plan without the cluster. The first plan runs through the "one ball" (4 planned); once it splits, the
+     * rest of that plan would take more than the room left, and the safety re-plan should take the lone ball instead.
+     */
+    public static class Cluster extends FloorPickupSim {
+        public static final double[] START = {110, 24, Math.PI / 2};
+        public static final double[][] BALLS = {{110, 45}, {110, 55}, {110, 65}, {122, 74}, {60, 30}};
+        public static final double[][] CLUSTER = {{107.2, 82}, {110, 82}, {112.8, 82}};
+        /**
+         * 40 in, mid-band: 33 to 48 all pass. The split must be in the tracker by the check at y 52 (checks come every
+         * REPLAN_MIN_MS, about 18 in apart at PICKUP_PCT). At 30 in it lands just after that check and the next one
+         * (y 71) is too late: 4 + 2.
+         */
+        public static final double REVEAL_IN = 40;
+        /**
+         * Pickup power for the cluster runs. At the shipped 85% the sim robot passes BallTracker.MAX_LOOK_SPEED_IN_S
+         * 4 in into the drive and every frame until it slows near the end is dropped as blurred, so nothing new is
+         * ever seen while driving (see the Fix 9 report). Set here, inside the run (FloorCommands is reloaded per run).
+         */
+        public static final double PICKUP_PCT = 45;
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            FloorCommands.PICKUP_PCT = PICKUP_PCT;
+            Auto auto = new Auto(robot, START, BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+            auto.addCluster(CLUSTER, REVEAL_IN);
+            return auto;
+        }
+    }
+
+    /**
+     * Cluster without the lone ball: no 4-ball plan exists once it splits (the cluster comes whole: a pass at one of
+     * its balls takes all three or pushes one), so the robot must stop short with fewer than 4.
+     */
+    public static final class ClusterNoSide extends FloorPickupSim {
+        public static final double[][] BALLS = {{110, 45}, {110, 55}, {110, 65}, {60, 30}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            FloorCommands.PICKUP_PCT = Cluster.PICKUP_PCT;
+            Auto auto = new Auto(robot, Cluster.START, BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+            auto.addCluster(Cluster.CLUSTER, Cluster.REVEAL_IN);
+            return auto;
+        }
+    }
+
     /** The main layout (both sides swept, then back) with the camera's latency and frame rate. */
     public static final class MainCamera extends FloorPickupSim {
         @Override
@@ -194,9 +246,45 @@ public class FloorPickupSim extends NextOpModeSim {
     public static final class PracticeStages extends Stages {
         @Override
         protected NextOpMode create(Robot robot) {
-            BallPicker.practice = true;
-            return new Auto(robot, START, BALLS, true);
+            // Fix 10: practice mode set after the auto is built (MainAuto's constructor turned it off before).
+            return practice(new Auto(robot, START, BALLS, true));
         }
+    }
+
+    /**
+     * Fix 10, the robot case on practice tiles: a left pair and a right pair too tight for one curve or a turn in
+     * place; the plan takes the left pair, backs up, then takes the right pair.
+     */
+    public static class PracticeTight extends FloorPickupSim {
+        public static final double[] START = {110, 30, Math.PI / 2};
+        public static final double[][] BALLS = {{107.5, 54.3}, {114.0, 59.2}, {101.2, 58.6}, {113.4, 69.1}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return practice(new Auto(robot, START, BALLS, true));
+        }
+    }
+
+    /**
+     * PracticeTight from start y 40, every ball seen (no camera view: from here the fake camera's view sees only 3 of
+     * the 4, so the plan would be for 3; this run checks the 4-ball plan from y 40 drives).
+     */
+    public static final class PracticeTight40 extends PracticeTight {
+        public static final double[] START = {110, 40, Math.PI / 2};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return practice(new Auto(robot, START, BALLS, false));
+        }
+    }
+
+    /**
+     * Practice mode on for this run. Set AFTER the auto is built: MainAuto's constructor turns practice mode off (an
+     * auto never runs in it). The sim test turns it off again after each run.
+     */
+    static NextOpMode practice(NextOpMode auto) {
+        BallPicker.practice = true;
+        return auto;
     }
 
     @Override
@@ -229,6 +317,16 @@ public class FloorPickupSim extends NextOpModeSim {
                 finder.balls.add(new FloorBall(b[0], b[1]));
             }
             robot.useBalls(finder);
+        }
+
+        /** A touching cluster seen as one ball until the lens is within revealIn of its middle. */
+        void addCluster(double[][] cluster, double revealIn) {
+            List<FloorBall> c = new java.util.ArrayList<>();
+            for (double[] b : cluster) {
+                c.add(new FloorBall(b[0], b[1]));
+            }
+            finder.clusters.add(c);
+            finder.revealRangeIn = revealIn;
         }
 
         @Override
@@ -269,7 +367,9 @@ public class FloorPickupSim extends NextOpModeSim {
             }
             OpMode.blackboard.put(COVERED_KEY, taken);
             OpMode.blackboard.put(SCAN_KEY, new int[] {FloorCommands.lastScanLooks(), FloorCommands.lastSeen().size(),
-                    FloorCommands.lastReplans()});
+                    FloorCommands.lastReplans(), FloorCommands.lastSafetyReplans()});
+            OpMode.blackboard.put(SAFETY_KEY, FloorCommands.lastSafetyReason());
+            OpMode.blackboard.put(STAGE_LINES_KEY, FloorCommands.stageLines(stages).toArray(new String[0]));
             OpMode.blackboard.put(WATCH_KEY, FloorCommands.lastWatchLines().toArray(new String[0]));
             List<Pose> points = FloorCommands.lastPathPoints();
             OpMode.blackboard.put(POINTS_KEY, toArray(points));

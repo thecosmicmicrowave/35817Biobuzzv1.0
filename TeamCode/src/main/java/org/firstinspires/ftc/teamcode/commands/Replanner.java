@@ -3,6 +3,8 @@ package org.firstinspires.ftc.teamcode.commands;
 import com.pedropathing.math.Pose;
 
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.field.Field;
+import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.BallPlan;
 import org.firstinspires.ftc.teamcode.vision.BallTracker;
@@ -18,15 +20,37 @@ import java.util.List;
  * <li>Taken: a ball (planned or seen) whose centre is in the intake opening at the live pose (BallPicker.coverage =
  *     COVERED) is taken from then on. Conservative and simple: anything that went through the intake counts against
  *     the hopper, planned or not, and a ball within BallTracker.MATCH_IN of a taken one is that ball.</li>
- * <li>check() runs at most every FloorCommands.REPLAN_MIN_MS, or at once after a stage ended (boundary()), and at
- *     most FloorCommands.MAX_REPLANS plans are switched to per pickup.</li>
- * <li>It plans only if something changed since the last plan or check: a ball not within FloorCommands.SCAN_MERGE_IN
- *     of any ball known then, or a planned ball (not yet taken) that moved more than FloorCommands.REPLAN_SHIFT_IN.</li>
- * <li>The new plan is from the live pose over the balls not taken, for the hopper room left (maxBalls - taken). It
- *     replaces the rest of the current plan only if it takes MORE balls than the current plan still will.</li>
+ * <li>check() runs at most every FloorCommands.REPLAN_MIN_MS, or at once after a stage ended (boundary()).</li>
+ * <li>It looks only if something changed since the last plan or check: a ball left over after matching each ball
+ *     known then to at most one ball now within FloorCommands.SCAN_MERGE_IN (so one far "ball" that splits into a
+ *     touching cluster up close is a change), or a planned ball (not yet taken) that moved more than
+ *     FloorCommands.REPLAN_SHIFT_IN.</li>
+ * <li>SAFETY (Fix 9): the rest of the current plan, from where the robot is along it, is judged against the balls
+ *     seen now with the planner's rules (BallPicker.rest). If it would take more than the hopper room left (extras:
+ *     never allowed, holding more than maxBalls is over-possession) or push a ball (bump), it plans again from the
+ *     live pose within the room and switches to that plan, however few it takes. If there is no valid plan, it HOLDS
+ *     at once: the pickup ends where the robot is (held()), short of the extra balls (stopping with fewer is right).
+ *     At most FloorCommands.MAX_SAFETY_REPLANS safety switches; past that cap it holds. MAX_REPLANS never blocks a
+ *     safety re-plan.</li>
+ * <li>Otherwise (the rest is allowed) the old rule: plan from the live pose for the room left and switch only if it
+ *     takes more, at most FloorCommands.MAX_REPLANS switches.</li>
+ * <li>Balls inside the footprint at the live pose are left out of both (the robot is already over them; with them
+ *     in, every plan from the live pose would be rejected). Then the new plan may not start with a back-up (Fix 10:
+ *     backing away would uncover such a ball, uncounted); otherwise a re-plan may even back up before its stage 1
+ *     (over the floor just driven; the initial plan never does).</li>
+ * <li>Back-ups (Fix 10): while a stage's back-up is under way the progress along it stays at its start (the curve's
+ *     first samples are near the robot as it backs, but are still ahead); once the robot has been within
+ *     BACKUP_DONE_IN of where the back-up ends, the back-up is done and the safety check leaves it out.</li>
  * </ul>
  */
 final class Replanner {
+
+    /** safetyReason(): the rest would take more than the hopper room. */
+    static final String EXTRAS = "extras";
+    /** safetyReason(): the rest would push a ball. */
+    static final String BUMP = "bump";
+    /** The robot within this of where a stage's back-up ends = the back-up is done (Pedro stops a little short). */
+    static final double BACKUP_DONE_IN = 2;
 
     private final Alliance alliance;
     private final int maxBalls;
@@ -36,6 +60,14 @@ final class Replanner {
     private long lastCheckMs;
     private boolean boundary;
     private int replans;
+    private int safetyReplans;
+    private String safetyReason = "";
+    private boolean held;
+    /** Where the robot is along the current plan: its stage, and the nearest sample of that stage (forward only). */
+    private int stage;
+    private int sample;
+    /** The current stage's back-up is done (or it has none to do). */
+    private boolean backedUp;
 
     Replanner(Alliance alliance, int maxBalls) {
         this.alliance = alliance;
@@ -47,15 +79,52 @@ final class Replanner {
         plan = first == null ? BallPlan.EMPTY : first;
         known = new ArrayList<>(seen);
         lastCheckMs = nowMs;
+        stage = 0;
+        sample = 0;
+        backedUp = false;
     }
 
-    /** A stage just ended: the next check may run at once. */
+    /** A stage just ended (the next one is starting): the next check may run at once. */
     void boundary() {
         boundary = true;
+        stage++;
+        sample = 0;
+        backedUp = false;
+    }
+
+    /** Moves the progress along the current stage to the sample nearest the live pose (never back). */
+    private void advance(Pose live) {
+        if (stage >= plan.stageCount() || !backupDone(live)) {
+            return;
+        }
+        List<Pose> s = plan.stages().get(stage).samples();
+        int i = Math.min(sample, Math.max(0, s.size() - 1));
+        while (i + 1 < s.size() && dist(s.get(i + 1), live) <= dist(s.get(i), live)) {
+            i++;
+        }
+        sample = i;
+    }
+
+    /**
+     * The current stage has no back-up, or the robot has been within BACKUP_DONE_IN of where it ends (latched until
+     * the next stage or plan).
+     */
+    private boolean backupDone(Pose live) {
+        if (!backedUp && stage < plan.stageCount()) {
+            BallCurve c = plan.stages().get(stage);
+            // Never more than half the back-up, or a short one would count as done before it began.
+            backedUp = c.backup() <= 0 || dist(c.backupEnd(), live) <= Math.min(BACKUP_DONE_IN, c.backup() / 2);
+        }
+        return backedUp;
+    }
+
+    private static double dist(Pose a, Pose b) {
+        return Math.hypot(a.x() - b.x(), a.y() - b.y());
     }
 
     /** Marks every planned or seen ball now in the intake opening at the live pose as taken. */
     void markTaken(Pose live, List<FloorBall> seen) {
+        backupDone(live);
         double tx = Math.cos(live.heading());
         double ty = Math.sin(live.heading());
         List<FloorBall> candidates = new ArrayList<>(plan.covered());
@@ -85,9 +154,12 @@ final class Replanner {
         return best;
     }
 
-    /** The plan to switch to now (it is then the current plan), or null to keep driving the current one. */
+    /**
+     * The plan to switch to now (it is then the current plan), or null to keep driving the current one. After a
+     * hold (held()) it is always null: the caller ends the pickup where the robot is.
+     */
     BallPlan check(Pose live, List<FloorBall> seen, long nowMs) {
-        if (replans >= FloorCommands.MAX_REPLANS) {
+        if (held) {
             return null;
         }
         if (!boundary && nowMs - lastCheckMs < FloorCommands.REPLAN_MIN_MS) {
@@ -105,31 +177,90 @@ final class Replanner {
             return null;
         }
         known = left;
+        // Leave out balls the robot is already over (inside the footprint at the live pose).
+        double hx = Math.cos(live.heading());
+        double hy = Math.sin(live.heading());
+        List<FloorBall> ahead = new ArrayList<>();
+        for (FloorBall b : left) {
+            if (BallPicker.coverage(live.x(), live.y(), hx, hy, b.x, b.y) == BallPicker.CLEAR) {
+                ahead.add(b);
+            }
+        }
+        // A ball left out for being under the robot: a re-plan must not back away and uncover it.
+        boolean backups = ahead.size() == left.size();
+        advance(live);
         int room = maxBalls - taken.size();
-        int still = remaining();
-        if (room <= still) {
+        BallPicker.Rest rest = BallPicker.rest(plan, stage, sample, backedUp, ahead, alliance);
+        int still = rest.taken.size();
+        boolean bump = !rest.bumped.isEmpty();        if (bump || still > room) {
+            FloorBall firstExtra = still > room ? rest.taken.get(Math.max(0, room)) : null;
+            return safety(live, ahead, room, bump, firstExtra, backups);
+        }
+        if (replans >= FloorCommands.MAX_REPLANS || room <= still) {
             return null;
         }
-        BallPlan next;
+        BallPlan next = planFrom(live, ahead, room, backups);
+        if (next == null || BallPicker.compareCounts(taken.size() + next.covered().size(), taken.size() + still,
+                maxBalls) <= 0) {
+            return null;
+        }
+        replans++;
+        return switchTo(next);
+    }
+
+    /**
+     * The rest of the plan is no longer allowed (it would take more than the room left, or push a ball): any valid
+     * plan from the live pose (the planner never exceeds the room) beats it, however few it takes. With none (or the
+     * safety cap used up): hold here, at once. firstExtra: the first ball the rest would take past the room (null for
+     * a push only); if the robot is already within ROBOT_FRONT_IN + GRAB_AHEAD_IN of it, the hold may be too late to
+     * leave it, and the reason says "late".
+     */
+    private BallPlan safety(Pose live, List<FloorBall> ahead, int room, boolean bump, FloorBall firstExtra,
+                            boolean backups) {
+        String reason = bump ? BUMP : EXTRAS;
+        BallPlan next = safetyReplans >= FloorCommands.MAX_SAFETY_REPLANS ? null
+                : planFrom(live, ahead, room, backups);
+        if (next != null && !next.isEmpty()) {
+            safetyReplans++;
+            safetyReason = reason;
+            return switchTo(next);
+        }
+        held = true;
+        safetyReason = reason;
+        if (firstExtra != null && Math.hypot(firstExtra.x - live.x(), firstExtra.y - live.y())
+                <= Field.ROBOT_FRONT_IN + BallPicker.GRAB_AHEAD_IN) {
+            safetyReason = reason + " (late)";
+        }
+        return null;
+    }
+
+    private BallPlan planFrom(Pose live, List<FloorBall> balls, int room, boolean backups) {
+        if (room <= 0) {
+            return BallPlan.EMPTY;
+        }
         try {
-            next = BallPicker.plan(live, left, alliance, room);
+            // Mid-drive: stage 1 may back up over the floor just driven (unless a ball was left out under the robot).
+            return BallPicker.plan(live, balls, alliance, room, backups, backups);
         } catch (RuntimeException e) {
             return null;
         }
-        if (next == null || next.covered().size() <= still) {
-            return null;
-        }
+    }
+
+    private BallPlan switchTo(BallPlan next) {
         plan = next;
-        replans++;
+        stage = 0;
+        sample = 0;
+        backedUp = false;
         return next;
     }
 
-    /** A ball unlike any known at the last plan or check, or a planned ball that moved. */
+    /**
+     * Something changed since the last plan or check: a ball now left over after each known ball takes at most one
+     * ball now (nearest pairs first, within SCAN_MERGE_IN), or a planned ball that moved.
+     */
     private boolean changed(List<FloorBall> left) {
-        for (FloorBall b : left) {
-            if (near(known, b, FloorCommands.SCAN_MERGE_IN) < 0) {
-                return true;
-            }
+        if (unmatched(left, known)) {
+            return true;
         }
         for (FloorBall p : plan.covered()) {
             if (isTaken(p)) {
@@ -143,8 +274,63 @@ final class Replanner {
         return false;
     }
 
+    /** True if some ball now is left over once each known ball has taken the nearest unclaimed one within range. */
+    private static boolean unmatched(List<FloorBall> now, List<FloorBall> known) {
+        boolean[] usedNow = new boolean[now.size()];
+        boolean[] usedKnown = new boolean[known.size()];
+        double radius = FloorCommands.SCAN_MERGE_IN;
+        while (true) {
+            int bi = -1;
+            int bj = -1;
+            double bd = radius;
+            for (int i = 0; i < now.size(); i++) {
+                if (usedNow[i]) {
+                    continue;
+                }
+                for (int j = 0; j < known.size(); j++) {
+                    if (usedKnown[j]) {
+                        continue;
+                    }
+                    double d = Math.hypot(now.get(i).x - known.get(j).x, now.get(i).y - known.get(j).y);
+                    if (d < bd) {
+                        bd = d;
+                        bi = i;
+                        bj = j;
+                    }
+                }
+            }
+            if (bi < 0) {
+                break;
+            }
+            usedNow[bi] = true;
+            usedKnown[bj] = true;
+        }
+        for (boolean u : usedNow) {
+            if (!u) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Plans switched to by the old rule (more balls), not counting safety re-plans. */
     int replans() {
         return replans;
+    }
+
+    /** Safety plan switches (the rest of the plan took extras or pushed a ball). */
+    int safetyReplans() {
+        return safetyReplans;
+    }
+
+    /** Why the last safety re-plan or hold came: EXTRAS, BUMP (+ " (late)" for a hold already close), or "". */
+    String safetyReason() {
+        return safetyReason;
+    }
+
+    /** The rest of the plan was not allowed and no valid plan exists: the pickup must end where the robot is. */
+    boolean held() {
+        return held;
     }
 
     /** The plan being driven (the first, or the last one switched to). */

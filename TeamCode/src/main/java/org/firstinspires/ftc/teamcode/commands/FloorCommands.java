@@ -25,6 +25,7 @@ import org.firstinspires.ftc.teamcode.vision.FloorBall;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Auto floor pickup: look (scanning left and right if needed), plan up to maxBalls pollen on our half (BallPicker:
@@ -62,6 +63,11 @@ public final class FloorCommands {
     public static double REPLAN_MIN_MS = 500;
     /** Most plan switches per pickup. */
     public static int MAX_REPLANS = 2;
+    /**
+     * Most SAFETY plan switches per pickup (their own cap: MAX_REPLANS never blocks one). A safety re-plan comes when
+     * the rest of the plan, judged against the balls seen now, would take more than the hopper room or push a ball.
+     */
+    public static int MAX_SAFETY_REPLANS = 2;
     /** A planned ball whose seen position moved more than this (inches) also asks for a re-plan check. */
     public static double REPLAN_SHIFT_IN = 2;
 
@@ -91,6 +97,8 @@ public final class FloorCommands {
     private static int lastScanLooks = 0;
     private static List<String> lastReasons = Collections.emptyList();
     private static int lastReplans = 0;
+    private static int lastSafetyReplans = 0;
+    private static String lastSafetyReason = "";
     private static List<String> lastWatchLines = Collections.emptyList();
 
     private FloorCommands() {
@@ -106,7 +114,10 @@ public final class FloorCommands {
      * live position at the start heading with every ball seen and drive it (one curve, or a few stages), intake
      * running throughout, still looking: a ball seen only now (or a planned ball
      * that moved) may switch to a new plan from the live pose (see Replanner: at most every REPLAN_MIN_MS or at a
-     * stage end, at most MAX_REPLANS, only if it takes more balls; balls already taken count against maxBalls).
+     * stage end, at most MAX_REPLANS, only if it takes more balls; balls already taken count against maxBalls). If the
+     * rest of the plan would now take more than the room left or push a ball, a SAFETY re-plan (own cap
+     * MAX_SAFETY_REPLANS) switches to a valid plan within the room, or, with none, holds and ends the pickup. Never
+     * more than maxBalls.
      * No pollen seen on our half (or no camera) = ends after the looks.
      * <p>
      * maxBalls must be the hopper capacity still free: nothing here counts the balls already held.
@@ -183,6 +194,8 @@ public final class FloorCommands {
         lastPathPoints = curve.samples();
         lastPlanMs = planMs;
         lastReplans = 0;
+        lastSafetyReplans = 0;
+        lastSafetyReason = "";
         return curve;
     }
 
@@ -202,6 +215,26 @@ public final class FloorCommands {
         lastPathPoints = plan.samples();
         lastPlanMs = planMs;
         lastReplans = replans;
+    }
+
+    /**
+     * Records the safety side of a re-plan check (Fix 9): safety re-plans so far, and why the last one (or a hold)
+     * came: "extras" (the rest would take more than the room left), "bump", with " -> held" when the pickup stopped
+     * where it was because no valid plan was left.
+     */
+    static void recordSafety(int safetyReplans, String reason) {
+        lastSafetyReplans = safetyReplans;
+        lastSafetyReason = reason;
+    }
+
+    /** Safety re-plans while the last pickUp drove (the rest of its plan took extras or pushed a ball). */
+    public static int lastSafetyReplans() {
+        return lastSafetyReplans;
+    }
+
+    /** Why the last safety re-plan or hold came ("extras", "bump", "... -> held"), or "" if none. */
+    public static String lastSafetyReason() {
+        return lastSafetyReason;
     }
 
     /** Records the pickup's camera telemetry lines (the watch's summary, skip counts and balls). */
@@ -241,19 +274,48 @@ public final class FloorCommands {
                 .then(Commands.instant(() -> LimitedMecanum.maxPower = 1));
     }
 
-    /** One stage: its turn in place if any, then its curve with the stuck check; holds at the end (or where stuck). */
+    /**
+     * One stage: its back-up if any (a straight Pedro line backward from the live pose to where the back-up ends,
+     * heading held at the stage's start heading, at PICKUP_PCT, with the stuck check), its turn in place if any, then
+     * its curve with the stuck check; holds at the end (or where stuck). Stuck in the back-up skips the rest.
+     */
     static Command stage(Robot robot, BallCurve curve, boolean[] gaveUp) {
         final Path path = path(curve);
         final long[] lastMoveMs = {0};
         List<Command> steps = new ArrayList<>();
+        if (curve.backup() > 0) {
+            steps.add(Commands.instant(() -> {
+                LimitedMecanum.maxPower = MathUtil.clamp(PICKUP_PCT / 100.0, 0, 1);
+                lastMoveMs[0] = System.currentTimeMillis();
+            }));
+            steps.add(Commands.lazy(() -> follow(robot.follower(), backupPath(robot.pose(), curve))
+                    .raceWith(stuck(robot, lastMoveMs, gaveUp))));
+            // The turn in place runs as it does without a back-up (full power).
+            steps.add(Commands.instant(() -> LimitedMecanum.maxPower = 1));
+        }
         if (curve.startTurn()) {
-            steps.add(AutoCommands.turnTo(robot, curve.start()));
+            steps.add(Commands.lazy(() -> gaveUp[0] ? Commands.instant(() -> { })
+                    : AutoCommands.turnTo(robot, curve.start())));
         }
         steps.add(Commands.instant(() -> {
             LimitedMecanum.maxPower = MathUtil.clamp(PICKUP_PCT / 100.0, 0, 1);
             lastMoveMs[0] = System.currentTimeMillis();
         }));
-        steps.add(follow(robot.follower(), path).raceWith(Commands.waitUntil(() -> {
+        steps.add(Commands.lazy(() -> gaveUp[0] ? Commands.instant(() -> { })
+                : follow(robot.follower(), path).raceWith(stuck(robot, lastMoveMs, gaveUp))));
+        steps.add(Commands.instant(() -> {
+            LimitedMecanum.maxPower = 1;
+            robot.follower().hold(gaveUp[0] ? robot.pose() : path.endPose());
+        }));
+        return sequential(steps.toArray(new Command[0]));
+    }
+
+    /**
+     * Done (and gaveUp set) once the robot has been slower than AutoCommands.STUCK_SPEED_IN_PER_S for
+     * AutoCommands.STUCK_MS since lastMoveMs.
+     */
+    private static Command stuck(Robot robot, long[] lastMoveMs, boolean[] gaveUp) {
+        return Commands.waitUntil(() -> {
             Velocity v = robot.velocity();
             long now = System.currentTimeMillis();
             if (Math.hypot(v.vx, v.vy) > AutoCommands.STUCK_SPEED_IN_PER_S) {
@@ -261,12 +323,38 @@ public final class FloorCommands {
             }
             gaveUp[0] = now - lastMoveMs[0] >= AutoCommands.STUCK_MS;
             return gaveUp[0];
-        })));
-        steps.add(Commands.instant(() -> {
-            LimitedMecanum.maxPower = 1;
-            robot.follower().hold(gaveUp[0] ? robot.pose() : path.endPose());
-        }));
-        return sequential(steps.toArray(new Command[0]));
+        });
+    }
+
+    /**
+     * The stage's back-up as a Pedro line from `from` (the live pose) to where the back-up ends, heading held at the
+     * stage's start heading (robotHeading): the robot drives backward, intake still facing forward.
+     */
+    public static Path backupPath(Pose from, BallCurve curve) {
+        Pose to = curve.backupEnd();
+        return Paths.line(new Pose(from.x(), from.y(), to.heading()), to).constant(to);
+    }
+
+    /**
+     * One line per stage for telemetry: "1: 2 ball(s)", "2: back 6 in, turn 35 deg, 2 ball(s)" (Fix 10: back-ups
+     * shown).
+     */
+    public static List<String> stageLines(List<BallCurve> stages) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < stages.size(); i++) {
+            BallCurve c = stages.get(i);
+            StringBuilder sb = new StringBuilder().append(i + 1).append(": ");
+            if (c.backup() > 0) {
+                sb.append(String.format(Locale.US, "back %.0f in, ", c.backup()));
+            }
+            if (c.startTurn()) {
+                sb.append(String.format(Locale.US, "turn %.0f deg, ",
+                        Math.toDegrees(MathUtil.wrapRadians(c.start().heading() - c.robotHeading()))));
+            }
+            sb.append(c.covered().size()).append(" ball(s)");
+            out.add(sb.toString());
+        }
+        return out;
     }
 
     /** The curve as one Pedro compound path of cubic Beziers, heading along the tangent (intake leading). */
