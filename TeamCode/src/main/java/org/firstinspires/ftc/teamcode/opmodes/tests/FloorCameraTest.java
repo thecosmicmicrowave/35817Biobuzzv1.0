@@ -8,6 +8,7 @@ import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.shooter.Turret;
 import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
+import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
@@ -28,9 +29,6 @@ import dev.nextftc.robot.opmode.NextTeleop;
 @NextTeleop(name = "Floor Camera Test", group = "test")
 public class FloorCameraTest extends NextOpMode {
 
-    private static final String BALL_COLOR = "#FFEB3B";
-    private static final String ROUTE_COLOR = "#4CAF50";
-    private static final double BALL_DRAW_RADIUS_IN = 1.4;
 
     private final Robot robot;
     private final RobotTelemetry tele;
@@ -70,7 +68,7 @@ public class FloorCameraTest extends NextOpMode {
         Pose pose = robot.pose();
         BallFinder finder = robot.balls();
         List<FloorBall> seen = finder.look(pose);
-        List<Pose> route = BallPicker.route(pose, seen, robot.alliance(), BallPicker.MAX_BALLS);
+        BallCurve route = BallPicker.route(pose, seen, robot.alliance(), BallPicker.MAX_BALLS);
         if (!tele.beginFrame()) {
             return;
         }
@@ -85,17 +83,9 @@ public class FloorCameraTest extends NextOpMode {
             }
         }
         tele.add("balls (merged)", seen.size());
-        tele.add("route", route.size() + " balls");
-        for (FloorBall ball : seen) {
-            FieldDrawing.circle(ball.x, ball.y, BALL_DRAW_RADIUS_IN, BALL_COLOR);
-        }
-        double x = pose.x();
-        double y = pose.y();
-        for (Pose target : route) {
-            FieldDrawing.line(x, y, target.x(), target.y(), ROUTE_COLOR);
-            x = target.x();
-            y = target.y();
-        }
+        tele.add("route", "takes " + route.covered().size() + " with " + route.aimCount() + " aim(s)"
+                + (route.startTurn() ? " (turn first)" : ""));
+        FloorPickupTest.drawPlan(seen, route.covered(), route.samples());
         tele.add("pose", String.format(Locale.US, "%.1f, %.1f", pose.x(), pose.y()));
         tele.line("Tape a ball at a known spot and compare its field position.");
         FieldDrawing.robot(pose);

@@ -1,0 +1,243 @@
+package org.firstinspires.ftc.teamcode.vision;
+
+import com.pedropathing.math.Pose;
+
+import org.firstinspires.ftc.teamcode.field.Field;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * A planned floor-pickup curve: P0 = the robot, P1..Pn = aim points in order (see BallPicker), P(n+1) = the
+ * run-past end. Between each pair a cubic Bezier with control points Pi + Ti * h * L and P(i+1) - T(i+1) * h * L
+ * (Ti unit tangents, L the chord, h the handle). Plain geometry, no Pedro: the planner and the drawing use it,
+ * FloorCommands turns it into a Pedro path. Immutable.
+ */
+public final class BallCurve {
+
+    /** No balls: nothing to drive. */
+    public static final BallCurve EMPTY = new BallCurve(new double[0], new double[0], new double[0], new double[0],
+            0, false, 0, Double.POSITIVE_INFINITY, Collections.<FloorBall>emptyList());
+
+    private final double[] px;
+    private final double[] py;
+    private final double[] tx;
+    private final double[] ty;
+    private final double handle;
+    private final boolean startTurn;
+    private final double robotHeading;
+    private final double cost;
+    private final List<FloorBall> covered;
+    private List<Pose> balls;
+    private List<Pose> samples;
+
+    /**
+     * Points P0..P(n+1) and their unit tangents. startTurn: the robot turns in place at P0 from robotHeading to the
+     * tangent at P0 first. cost: the planner's score (curve length + turn cost), +inf if unsafe or unscored.
+     * covered: the balls the curve sweeps into the intake.
+     */
+    BallCurve(double[] px, double[] py, double[] tx, double[] ty, double handle, boolean startTurn,
+              double robotHeading, double cost, List<FloorBall> covered) {
+        this.covered = Collections.unmodifiableList(new ArrayList<>(covered));
+        this.px = px;
+        this.py = py;
+        this.tx = tx;
+        this.ty = ty;
+        this.handle = handle;
+        this.startTurn = startTurn;
+        this.robotHeading = robotHeading;
+        this.cost = cost;
+    }
+
+    public boolean isEmpty() {
+        return px.length < 3;
+    }
+
+    /** The balls this curve sweeps into the intake, in the order it takes them (empty if unchecked). */
+    public List<FloorBall> covered() {
+        return covered;
+    }
+
+    /** Aim points on the curve. */
+    public int aimCount() {
+        return isEmpty() ? 0 : px.length - 2;
+    }
+
+    /** Bezier segments: one per ball plus the run past the last. */
+    public int segmentCount() {
+        return isEmpty() ? 0 : px.length - 1;
+    }
+
+    /** True if the robot first turns in place at P0 to face along the curve. */
+    public boolean startTurn() {
+        return startTurn;
+    }
+
+    /** The robot's heading before any start turn. */
+    public double robotHeading() {
+        return robotHeading;
+    }
+
+    /** The planner's score (inches of curve + TURN_COST_IN_PER_RAD per radian turned); +inf if unscored. */
+    public double cost() {
+        return cost;
+    }
+
+    /** P0 with the tangent heading there (the heading the drive starts at, after any start turn). */
+    public Pose start() {
+        return pose(0);
+    }
+
+    /** P(n+1), the run-past end, with the tangent heading there. */
+    public Pose end() {
+        return pose(px.length - 1);
+    }
+
+    /** The aim points P1..Pn in order (ball centres or side-by-side pair midpoints), with the tangent heading. */
+    public List<Pose> aims() {
+        if (balls == null) {
+            List<Pose> out = new ArrayList<>();
+            for (int i = 1; i < px.length - 1; i++) {
+                out.add(pose(i));
+            }
+            balls = Collections.unmodifiableList(out);
+        }
+        return balls;
+    }
+
+    private Pose pose(int i) {
+        return new Pose(px[i], py[i], Math.atan2(ty[i], tx[i]));
+    }
+
+    /** Segment seg's control points as x0, y0, x1, y1, x2, y2, x3, y3 (ends first and last). */
+    public double[] controls(int seg) {
+        double l = Math.hypot(px[seg + 1] - px[seg], py[seg + 1] - py[seg]);
+        double a = handle * l;
+        return new double[] {
+                px[seg], py[seg],
+                px[seg] + tx[seg] * a, py[seg] + ty[seg] * a,
+                px[seg + 1] - tx[seg + 1] * a, py[seg + 1] - ty[seg + 1] * a,
+                px[seg + 1], py[seg + 1]};
+    }
+
+    /** The point on segment seg at u in [0, 1], as {x, y}. */
+    public double[] point(int seg, double u) {
+        double[] c = controls(seg);
+        double[] out = new double[2];
+        bezier(c, u, out);
+        return out;
+    }
+
+    /** The tangent heading on segment seg at u in [0, 1] (NaN where the curve has no direction). */
+    public double heading(int seg, double u) {
+        double[] c = controls(seg);
+        double[] d = new double[2];
+        derivative(c, u, d);
+        if (Math.hypot(d[0], d[1]) < 1e-12) {
+            return Double.NaN;
+        }
+        return Math.atan2(d[1], d[0]);
+    }
+
+    /** Unsigned curvature (1/in) on segment seg at u in [0, 1]; +inf where the curve has no direction. */
+    public double curvature(int seg, double u) {
+        double[] c = controls(seg);
+        double[] d = new double[2];
+        double[] dd = new double[2];
+        derivative(c, u, d);
+        second(c, u, dd);
+        return curvature(d, dd);
+    }
+
+    /** |B' x B''| / |B'|^3, +inf for |B'| ~ 0. */
+    static double curvature(double[] d, double[] dd) {
+        double speed = Math.hypot(d[0], d[1]);
+        if (speed < 1e-9) {
+            return Double.POSITIVE_INFINITY;
+        }
+        return Math.abs(d[0] * dd[1] - d[1] * dd[0]) / (speed * speed * speed);
+    }
+
+    /** Points along the whole curve, at most BallPicker.SAMPLE_IN apart, heading = the tangent (for drawing). */
+    public List<Pose> samples() {
+        if (samples == null) {
+            List<Pose> out = new ArrayList<>();
+            double[] p = new double[2];
+            double[] d = new double[2];
+            for (int seg = 0; seg < segmentCount(); seg++) {
+                double[] c = controls(seg);
+                int steps = steps(c, BallPicker.SAMPLE_IN);
+                for (int s = seg == 0 ? 0 : 1; s <= steps; s++) {
+                    double u = (double) s / steps;
+                    bezier(c, u, p);
+                    derivative(c, u, d);
+                    out.add(new Pose(p[0], p[1], Math.atan2(d[1], d[0])));
+                }
+            }
+            samples = Collections.unmodifiableList(out);
+        }
+        return samples;
+    }
+
+    /** The same curve rotated 180 deg about the field centre (blue plan to red). */
+    BallCurve rotate180() {
+        if (isEmpty()) {
+            return this;
+        }
+        int n = px.length;
+        double[] rx = new double[n];
+        double[] ry = new double[n];
+        double[] rtx = new double[n];
+        double[] rty = new double[n];
+        for (int i = 0; i < n; i++) {
+            rx[i] = Field.SIZE_IN - px[i];
+            ry[i] = Field.SIZE_IN - py[i];
+            rtx[i] = -tx[i];
+            rty[i] = -ty[i];
+        }
+        List<FloorBall> rc = new ArrayList<>();
+        for (FloorBall b : covered) {
+            rc.add(new FloorBall(Field.SIZE_IN - b.x, Field.SIZE_IN - b.y));
+        }
+        return new BallCurve(rx, ry, rtx, rty, handle, startTurn, robotHeading + Math.PI, cost, rc);
+    }
+
+    /** Uniform-u steps that keep samples at most stepIn apart: |B'| <= 3 * the longest control-polygon edge. */
+    static int steps(double[] c, double stepIn) {
+        double edge = 0;
+        for (int i = 0; i < 6; i += 2) {
+            edge = Math.max(edge, Math.hypot(c[i + 2] - c[i], c[i + 3] - c[i + 1]));
+        }
+        return Math.max(1, (int) Math.ceil(3 * edge / stepIn));
+    }
+
+    /** Cubic Bezier point at u into out. */
+    static void bezier(double[] c, double u, double[] out) {
+        double v = 1 - u;
+        double b0 = v * v * v;
+        double b1 = 3 * v * v * u;
+        double b2 = 3 * v * u * u;
+        double b3 = u * u * u;
+        out[0] = b0 * c[0] + b1 * c[2] + b2 * c[4] + b3 * c[6];
+        out[1] = b0 * c[1] + b1 * c[3] + b2 * c[5] + b3 * c[7];
+    }
+
+    /** Cubic Bezier second derivative at u into out. */
+    static void second(double[] c, double u, double[] out) {
+        double a = 6 * (1 - u);
+        double b = 6 * u;
+        out[0] = a * (c[4] - 2 * c[2] + c[0]) + b * (c[6] - 2 * c[4] + c[2]);
+        out[1] = a * (c[5] - 2 * c[3] + c[1]) + b * (c[7] - 2 * c[5] + c[3]);
+    }
+
+    /** Cubic Bezier derivative at u into out. */
+    static void derivative(double[] c, double u, double[] out) {
+        double v = 1 - u;
+        double a = 3 * v * v;
+        double b = 6 * v * u;
+        double d = 3 * u * u;
+        out[0] = a * (c[2] - c[0]) + b * (c[4] - c[2]) + d * (c[6] - c[4]);
+        out[1] = a * (c[3] - c[1]) + b * (c[5] - c[3]) + d * (c[7] - c[5]);
+    }
+}

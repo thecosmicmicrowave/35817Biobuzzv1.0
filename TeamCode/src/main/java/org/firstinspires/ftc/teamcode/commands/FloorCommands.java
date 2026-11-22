@@ -12,6 +12,7 @@ import com.pedropathing.paths.Path;
 
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
@@ -20,13 +21,16 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Auto floor pickup: look once, plan the route through up to maxBalls pollen on our half, drive it intaking. */
+/**
+ * Auto floor pickup: look once, plan one smooth curve through up to maxBalls pollen on our half (BallPicker), drive
+ * it intaking without stopping.
+ */
 @Configurable
 public final class FloorCommands {
 
     /** Drive power cap while picking up, percent. */
     public static double PICKUP_PCT = 50;
-    /** Keep intaking this long after the last ball. */
+    /** Keep intaking this long after the run past the last ball. */
     public static double AFTER_MS = 250;
     /** Looks only start once the robot is slower than this (in/s)... */
     public static double STOP_SPEED_IN_S = 1.0;
@@ -35,25 +39,35 @@ public final class FloorCommands {
 
     private static List<FloorBall> lastSeen = Collections.emptyList();
     private static List<Pose> lastRoute = Collections.emptyList();
+    private static List<FloorBall> lastCovered = Collections.emptyList();
+    private static List<Pose> lastPathPoints = Collections.emptyList();
+    private static double lastPlanMs = 0;
 
     private FloorCommands() {
     }
 
     /**
-     * Wait until the robot is nearly stopped, look, plan and drive the route, each leg turning in place first.
+     * Wait until the robot is nearly stopped, look, plan and drive one curve that sweeps the chosen balls into the
+     * intake (through a few aim points: ball centres or side-by-side pair midpoints; a column ahead is one pass),
+     * intake leading, turning in place first only when the first aim is far off the robot's heading.
      * Built when it starts: no pollen seen on our half (or no camera) = ends at once.
      * <p>
      * maxBalls must be the hopper capacity still free: nothing here counts the balls already held.
      * <p>
-     * The robot ends wherever the last leg stopped (or gave up), not at a known pose. Whatever runs after pickUp must
-     * start from the live pose: build its path lazily (see {@link #driveFromHere}), never ahead of time, or Pedro
-     * cuts a straight line from wherever the robot ended, possibly across the hive frame.
+     * The whole chain is one path. If the robot gets stuck (AutoCommands.driveIntakingUnjam: slower than
+     * STUCK_SPEED_IN_PER_S for STUCK_MS, e.g. jammed on a ball), it gives up the WHOLE remaining chain, holds where it
+     * is and pickUp ends: the balls after the stuck point are not driven to and nothing re-plans. Re-run pickUp from
+     * the live pose if more balls are wanted.
+     * <p>
+     * The robot ends near the curve's run-past end (or wherever it gave up), not at a known pose. Whatever runs after
+     * pickUp must start from the live pose: build its path lazily (see {@link #driveFromHere}), never ahead of time,
+     * or Pedro cuts a straight line from wherever the robot ended, possibly across the hive frame.
      */
     public static Command pickUp(Robot robot, int maxBalls) {
         return waitStopped(robot).then(Commands.lazy(() -> {
             Pose start = robot.pose();
-            List<Pose> route = plan(start, robot.balls(), robot.alliance(), maxBalls);
-            return drive(robot, start, route);
+            BallCurve curve = plan(start, robot.balls(), robot.alliance(), maxBalls);
+            return drive(robot, curve);
         }));
     }
 
@@ -73,57 +87,63 @@ public final class FloorCommands {
         }).raceWith(Commands.waitMs(STOP_WAIT_MS));
     }
 
-    /** Look and route; any failure (camera, null, planner) is an empty route so the auto carries on. */
-    static List<Pose> plan(Pose start, BallFinder finder, Alliance alliance, int maxBalls) {
+    /** Look and plan; any failure (camera, null, planner) is an empty curve so the auto carries on. */
+    static BallCurve plan(Pose start, BallFinder finder, Alliance alliance, int maxBalls) {
         List<FloorBall> seen = Collections.emptyList();
-        List<Pose> route = Collections.emptyList();
+        BallCurve curve = BallCurve.EMPTY;
+        long planStart = System.nanoTime();
         try {
             List<FloorBall> looked = finder.look(start);
+            planStart = System.nanoTime();
             if (looked != null) {
                 seen = looked;
-                List<Pose> planned = BallPicker.route(start, seen, alliance, maxBalls);
+                BallCurve planned = BallPicker.route(start, seen, alliance, maxBalls);
                 if (planned != null) {
-                    route = planned;
+                    curve = planned;
                 }
             }
         } catch (RuntimeException e) {
-            route = Collections.emptyList();
+            curve = BallCurve.EMPTY;
         }
         lastSeen = seen;
-        lastRoute = route;
-        return route;
+        lastRoute = curve.aims();
+        lastCovered = curve.covered();
+        lastPathPoints = curve.samples();
+        lastPlanMs = (System.nanoTime() - planStart) / 1e6;
+        return curve;
     }
 
     /**
-     * Per leg: turn in place to the leg's heading at its start point, one intaking drive, then AFTER_MS more intake
-     * so each ball gets dwell time. An empty route is a command that ends at once.
+     * Turn in place first if the curve asks for it, one intaking drive along the whole curve, then AFTER_MS more
+     * intake. An empty curve is a command that ends at once.
      */
-    static Command drive(Robot robot, Pose start, List<Pose> route) {
-        if (route.isEmpty()) {
+    static Command drive(Robot robot, BallCurve curve) {
+        if (curve.isEmpty()) {
             return Commands.instant(() -> { });
         }
         List<Command> steps = new ArrayList<>();
-        List<Path> legs = legs(start, route);
-        Pose from = start;
-        for (int i = 0; i < legs.size(); i++) {
-            Pose to = route.get(i);
-            steps.add(AutoCommands.turnTo(robot, new Pose(from.x(), from.y(), to.heading())));
-            steps.add(AutoCommands.driveIntakingUnjam(robot, legs.get(i), PICKUP_PCT));
-            steps.add(AutoCommands.intakeFor(robot, AFTER_MS));
-            from = to;
+        if (curve.startTurn()) {
+            steps.add(AutoCommands.turnTo(robot, curve.start()));
         }
+        steps.add(AutoCommands.driveIntakingUnjam(robot, path(curve), PICKUP_PCT));
+        steps.add(AutoCommands.intakeFor(robot, AFTER_MS));
         return sequential(steps.toArray(new Command[0]));
     }
 
-    /** Straight legs from the robot through each target, facing along the leg (intake leading). */
-    public static List<Path> legs(Pose start, List<Pose> route) {
-        List<Path> legs = new ArrayList<>();
-        Pose from = start;
-        for (Pose to : route) {
-            legs.add(Paths.line(from, to).tangent());
-            from = to;
+    /** The curve as one Pedro compound path of cubic Beziers, heading along the tangent (intake leading). */
+    public static Path path(BallCurve curve) {
+        Path[] parts = new Path[curve.segmentCount()];
+        for (int seg = 0; seg < parts.length; seg++) {
+            double[] c = curve.controls(seg);
+            parts[seg] = Paths.curve(new Pose(c[0], c[1]), new Pose(c[2], c[3]), new Pose(c[4], c[5]),
+                    new Pose(c[6], c[7]));
         }
-        return legs;
+        return Paths.path(parts).tangent();
+    }
+
+    /** How long the last plan took, ms: BallPicker.route + the drawing samples, not the camera look (telemetry). */
+    public static double lastPlanMs() {
+        return lastPlanMs;
     }
 
     /** The balls the last pickUp saw (telemetry). */
@@ -131,8 +151,21 @@ public final class FloorCommands {
         return lastSeen;
     }
 
-    /** The route the last pickUp planned (telemetry). */
+    /**
+     * The aim points the last pickUp planned to drive over (ball centres or side-by-side pair midpoints), in order,
+     * with the curve's heading there.
+     */
     public static List<Pose> lastRoute() {
         return lastRoute;
+    }
+
+    /** The balls the last pickUp's curve sweeps into the intake (telemetry). */
+    public static List<FloorBall> lastCovered() {
+        return lastCovered;
+    }
+
+    /** Points along the curve the last pickUp planned, about BallPicker.SAMPLE_IN apart (for drawing). */
+    public static List<Pose> lastPathPoints() {
+        return lastPathPoints;
     }
 }

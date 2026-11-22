@@ -8,9 +8,13 @@ import static org.junit.Assert.assertTrue;
 import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.Scheduler;
 import com.pedropathing.math.Pose;
+import com.pedropathing.paths.CompoundPath;
 import com.pedropathing.paths.Path;
+import com.pedropathing.paths.Piecewise;
 
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.vision.BallCurve;
+import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.FakeBallFinder;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 import org.junit.After;
@@ -18,7 +22,6 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 public class FloorCommandsTest {
@@ -36,22 +39,39 @@ public class FloorCommandsTest {
     }
 
     @Test
-    public void legsChainFromTheRobotThroughEveryTarget() {
+    public void thePedroPathIsTheCurveThroughEveryBallWithTheIntakeLeading() {
         Pose start = new Pose(110, 30, 0);
-        List<Pose> route = Arrays.asList(new Pose(120, 30, 0), new Pose(120, 45, Math.toRadians(90)));
-        List<Path> legs = FloorCommands.legs(start, route);
-        assertEquals(2, legs.size());
-        assertEquals(110, legs.get(0).get(0).x(), EPS);
-        assertEquals(30, legs.get(0).get(0).y(), EPS);
-        assertEquals(120, legs.get(0).endPose().x(), EPS);
-        assertEquals(120, legs.get(1).get(0).x(), EPS);
-        assertEquals(30, legs.get(1).get(0).y(), EPS);
-        assertEquals(45, legs.get(1).endPose().y(), EPS);
+        List<FloorBall> ordered = Arrays.asList(new FloorBall(125, 25), new FloorBall(132, 40));
+        BallCurve curve = BallPicker.curve(start, ordered);
+        Path path = FloorCommands.path(curve);
+        assertEquals(110, path.get(0).x(), EPS);
+        assertEquals(30, path.get(0).y(), EPS);
+        assertEquals(0, Math.sin(path.get(0).heading()), EPS);
+        assertEquals(curve.end().x(), path.endPose().x(), EPS);
+        assertEquals(curve.end().y(), path.endPose().y(), EPS);
+        assertEquals(Math.sin(curve.end().heading()), Math.sin(path.endPose().heading()), EPS);
+        assertEquals(Math.cos(curve.end().heading()), Math.cos(path.endPose().heading()), EPS);
+        // Pedro's path is our curve exactly: each Bezier child, mapped to its share of the compound's t.
+        List<Piecewise.Segment<Path>> segments = ((CompoundPath) path).segments();
+        assertEquals(curve.segmentCount(), segments.size());
+        for (int seg = 0; seg < segments.size(); seg++) {
+            double t0 = segments.get(seg).startT();
+            double t1 = seg + 1 < segments.size() ? segments.get(seg + 1).startT() : 1;
+            for (double u : new double[] {0.25, 0.5, 0.75}) {
+                Pose p = path.get(t0 + u * (t1 - t0));
+                double[] q = curve.point(seg, u);
+                double h = curve.heading(seg, u);
+                String at = "segment " + seg + " u " + u;
+                assertEquals(at, q[0], p.x(), 1e-6);
+                assertEquals(at, q[1], p.y(), 1e-6);
+                assertEquals(at, 0, Math.atan2(Math.sin(p.heading() - h), Math.cos(p.heading() - h)), 1e-6);
+            }
+        }
     }
 
     @Test
-    public void anEmptyRouteEndsAtOnce() {
-        Command none = FloorCommands.drive(null, new Pose(110, 30, 0), Collections.<Pose>emptyList());
+    public void anEmptyCurveEndsAtOnce() {
+        Command none = FloorCommands.drive(null, BallCurve.EMPTY);
         none.schedule();
         Scheduler.execute();
         assertFalse(Scheduler.isScheduled(none));
@@ -61,12 +81,20 @@ public class FloorCommandsTest {
     public void planRoutesBallsOnOurHalfAndRecordsThem() {
         Pose start = new Pose(110, 30, 0);
         FakeBallFinder finder = new FakeBallFinder();
-        finder.balls.add(new FloorBall(130, 30));
-        List<Pose> route = FloorCommands.plan(start, finder, Alliance.BLUE, 4);
-        assertFalse(route.isEmpty());
+        finder.balls.add(new FloorBall(122, 30));
+        BallCurve curve = FloorCommands.plan(start, finder, Alliance.BLUE, 4);
+        assertFalse(curve.isEmpty());
         assertSame(start, finder.lastPose);
         assertEquals(1, FloorCommands.lastSeen().size());
-        assertEquals(route, FloorCommands.lastRoute());
+        assertEquals(curve.aims(), FloorCommands.lastRoute());
+        assertEquals(122, FloorCommands.lastRoute().get(0).x(), EPS);
+        assertEquals(30, FloorCommands.lastRoute().get(0).y(), EPS);
+        assertEquals(curve.samples(), FloorCommands.lastPathPoints());
+        assertEquals(1, FloorCommands.lastCovered().size());
+        assertEquals(122, FloorCommands.lastCovered().get(0).x, EPS);
+        assertTrue(FloorCommands.lastPathPoints().size() > 20);
+        assertTrue("plan ms " + FloorCommands.lastPlanMs(), FloorCommands.lastPlanMs() >= 0
+                && FloorCommands.lastPlanMs() < 1000);
     }
 
     @Test
@@ -75,6 +103,7 @@ public class FloorCommandsTest {
         finder.returnNull = true;
         assertTrue(FloorCommands.plan(new Pose(110, 30, 0), finder, Alliance.BLUE, 4).isEmpty());
         assertTrue(FloorCommands.lastRoute().isEmpty());
+        assertTrue(FloorCommands.lastPathPoints().isEmpty());
     }
 
     @Test
@@ -85,6 +114,7 @@ public class FloorCommandsTest {
         assertTrue(FloorCommands.plan(new Pose(110, 30, 0), finder, Alliance.BLUE, 4).isEmpty());
         assertTrue(FloorCommands.lastSeen().isEmpty());
         assertTrue(FloorCommands.lastRoute().isEmpty());
+        assertTrue(FloorCommands.lastPathPoints().isEmpty());
     }
 
     @Test

@@ -9,6 +9,7 @@ import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import org.firstinspires.ftc.teamcode.autos.StepMarks;
 import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.sim.FloorPickupSim;
+import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.horizon36596.simloop.opmode.OpModePhase;
 import org.horizon36596.simloop.opmode.OpModeRunResult;
 import org.junit.After;
@@ -17,13 +18,15 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.BiConsumer;
 
 /**
- * FloorCommands.pickUp(robot, 4) on the sim robot, blue half, from Pedro (110, 30, 0 deg), with a fake finder that
- * sees only what the camera view would show: three blue-half balls in view from the start, one on red's half. The routine must end inside the auto
- * period, end within 6 in of the last planned target, plan 3 targets, and on every tick keep the centre on blue's
- * half (x >= 70.75) and the footprint inside the walls (0.5 in tolerance) and off the hive frame.
+ * FloorCommands.pickUp(robot, 4) on the sim robot, blue half (see FloorPickupSim). Each run must plan one curve over
+ * the expected number of balls; the TRUE robot pose must pass within PASS_IN of each ball centre (in order) without
+ * stopping between them, and the routine must end inside the auto period within END_IN of the curve's run-past end.
+ * On every tick the centre stays on blue's half (x >= 70.75) and the footprint inside the walls (0.5 in tolerance) and
+ * off the hive frame.
  */
 public class FloorPickupSimTest {
 
@@ -31,8 +34,13 @@ public class FloorPickupSimTest {
     private static final double WALL_TOLERANCE_IN = 0.5;
     private static final double MIN_X = 70.75;
     private static final double END_IN = 6;
-    private static final double HEADING_ERR_DEG = 10;
-    private static final double ARRIVE_IN = 1.5;
+    private static final double PASS_IN = 2.5;
+    /** Slowest allowed true speed between the first and last ball (a stop would be near 0). */
+    private static final double MIN_SPEED_IN_S = 5;
+    /** Moved this far from the start = the drive has begun. */
+    private static final double MOVED_IN = 2;
+    /** Heading error allowed when the drive begins after a start turn. */
+    private static final double TURN_DONE_DEG = 10;
 
     private double[] savedFrame;
 
@@ -53,7 +61,7 @@ public class FloorPickupSimTest {
         Field.FRAME_MAX_Y = savedFrame[3];
     }
 
-    /** One run's step sink and per-tick watcher. */
+    /** One run's step sink, per-tick watcher and the plan it reported. */
     private static final class Watch implements BiConsumer<String, String> {
         final BiobuzzSim sim = new BiobuzzSim();
         double activeStart = Double.NaN;
@@ -63,7 +71,12 @@ public class FloorPickupSimTest {
         int ticksPastWall;
         int ticksOnFrame;
         String firstBad = null;
+        /** x, y, heading, time. */
         final List<double[]> samples = new ArrayList<>();
+        double[][] route;
+        double[] planEnd;
+        double[][] points;
+        double[][] covered;
 
         @Override
         public synchronized void accept(String id, String event) {
@@ -84,85 +97,244 @@ public class FloorPickupSimTest {
             double py = sim.pedroY();
             double ph = sim.heading();
             minX = Math.min(minX, px);
-            samples.add(new double[] {px, py, ph});
+            samples.add(new double[] {px, py, ph, sim.timer.time()});
             if (!Field.insideWalls(px, py, ph, -WALL_TOLERANCE_IN)) {
                 ticksPastWall++;
                 if (firstBad == null) {
-                    firstBad = String.format("past a wall at (%.2f, %.2f, %.1f deg)", px, py, Math.toDegrees(ph));
+                    firstBad = String.format(Locale.US, "past a wall at (%.2f, %.2f, %.1f deg)", px, py,
+                            Math.toDegrees(ph));
                 }
             }
             if (!Field.clearOfFrame(px, py, ph, 0)) {
                 ticksOnFrame++;
                 if (firstBad == null) {
-                    firstBad = String.format("on the frame at (%.2f, %.2f, %.1f deg)", px, py, Math.toDegrees(ph));
+                    firstBad = String.format(Locale.US, "on the frame at (%.2f, %.2f, %.1f deg)", px, py,
+                            Math.toDegrees(ph));
                 }
             }
+        }
+
+        /** Speed (in/s) around sample i, from its neighbours. */
+        double speedAt(int i) {
+            int a = Math.max(0, i - 1);
+            int b = Math.min(samples.size() - 1, i + 1);
+            double dt = samples.get(b)[3] - samples.get(a)[3];
+            if (dt <= 0) {
+                return 0;
+            }
+            return Math.hypot(samples.get(b)[0] - samples.get(a)[0], samples.get(b)[1] - samples.get(a)[1]) / dt;
         }
     }
 
-    @Test
-    public void pickUpDrivesTheBlueHalfRouteThroughThreeBalls() {
+    private static Watch run(Class<? extends FloorPickupSim> sim, double[] start) {
         final Watch watch = new Watch();
-        watch.sim.placeAt(FloorPickupSim.START_X, FloorPickupSim.START_Y, FloorPickupSim.START_HEADING);
+        watch.sim.placeAt(start[0], start[1], start[2]);
         Object savedSteps = AutoSimTest.swapIn(StepMarks.SINK_KEY, watch);
         Object savedRoute = AutoSimTest.swapIn(FloorPickupSim.ROUTE_KEY, null);
-        double[][] route;
+        Object savedEnd = AutoSimTest.swapIn(FloorPickupSim.END_KEY, null);
+        Object savedPoints = AutoSimTest.swapIn(FloorPickupSim.POINTS_KEY, null);
+        Object savedCovered = AutoSimTest.swapIn(FloorPickupSim.COVERED_KEY, null);
         OpModeRunResult result;
         try {
-            result = watch.sim.runner(FloorPickupSim.class, dt -> watch.afterStep())
+            result = watch.sim.runner(sim, dt -> watch.afterStep())
                     .gamepads((phase, tickInPhase, gamepad1, gamepad2) -> watch.onTick(phase, tickInPhase))
                     .run();
-            route = (double[][]) OpMode.blackboard.get(FloorPickupSim.ROUTE_KEY);
+            watch.route = (double[][]) OpMode.blackboard.get(FloorPickupSim.ROUTE_KEY);
+            watch.planEnd = (double[]) OpMode.blackboard.get(FloorPickupSim.END_KEY);
+            watch.points = (double[][]) OpMode.blackboard.get(FloorPickupSim.POINTS_KEY);
+            watch.covered = (double[][]) OpMode.blackboard.get(FloorPickupSim.COVERED_KEY);
         } finally {
             AutoSimTest.putBack(StepMarks.SINK_KEY, savedSteps);
             AutoSimTest.putBack(FloorPickupSim.ROUTE_KEY, savedRoute);
+            AutoSimTest.putBack(FloorPickupSim.END_KEY, savedEnd);
+            AutoSimTest.putBack(FloorPickupSim.POINTS_KEY, savedPoints);
+            AutoSimTest.putBack(FloorPickupSim.COVERED_KEY, savedCovered);
         }
+        StringBuilder where = new StringBuilder();
+        if (watch.route != null) {
+            for (double[] t : watch.route) {
+                where.append(String.format(Locale.US, " (%.1f, %.1f, %.0f deg)", t[0], t[1], Math.toDegrees(t[2])));
+            }
+        }
+        System.out.printf(Locale.US, "%s: routine-end %s s of %.0f, end pose (%.2f, %.2f, %.1f deg),"
+                        + " balls%s, curve end %s, min x %.2f, warnings %s%n", sim.getSimpleName(),
+                watch.ended ? String.format(Locale.US, "%.2f", watch.endTime) : "never", AUTO_S,
+                watch.sim.pedroX(), watch.sim.pedroY(), Math.toDegrees(watch.sim.heading()), where,
+                watch.planEnd == null ? "none"
+                        : String.format(Locale.US, "(%.2f, %.2f)", watch.planEnd[0], watch.planEnd[1]),
+                watch.minX, result.warnings());
+        return watch;
+    }
+
+    /**
+     * The checks every pickup run must pass. balls = every ball on the field in this run; covered = how many the plan
+     * must sweep. On the TRUE track each planned ball must pass through the intake (BallPicker.coverage), and no ball
+     * may enter the footprint before it is in the intake.
+     */
+    private static void assertDroveTheCurve(String name, Watch watch, double[][] balls, int covered) {
         double x = watch.sim.pedroX();
         double y = watch.sim.pedroY();
-        StringBuilder where = new StringBuilder();
-        if (route != null) {
-            for (double[] t : route) {
-                where.append(String.format(" (%.1f, %.1f, %.0f deg)", t[0], t[1], Math.toDegrees(t[2])));
-            }
-        }
-        System.out.printf("FloorPickupSim: routine-end %s s of %.0f, end pose (%.2f, %.2f, %.1f deg), route%s,"
-                        + " min x %.2f, warnings %s%n",
-                watch.ended ? String.format("%.2f", watch.endTime) : "never", AUTO_S, x, y,
-                Math.toDegrees(watch.sim.heading()), where, watch.minX, result.warnings());
-
-        assertTrue("routine-end never came; end pose (" + x + ", " + y + "), route" + where, watch.ended);
-        assertTrue("routine-end at " + watch.endTime + " s, not before " + AUTO_S, watch.endTime < AUTO_S);
-        assertNotNull("pickUp reported no route", route);
-        assertEquals("route targets:" + where, 3, route.length);
-        double[] last = route[route.length - 1];
-        double off = Math.hypot(x - last[0], y - last[1]);
-        assertTrue(String.format("ends %.2f in from the last target (%.2f, %.2f), at (%.2f, %.2f)", off, last[0],
-                last[1], x, y), off <= END_IN);
-        assertTrue("robot centre crossed to red: min x " + watch.minX, watch.minX >= MIN_X);
-        // On arrival at each target (the first tick within ARRIVE_IN of it, after the previous arrival) the heading
-        // must be the leg's heading.
-        StringBuilder errs = new StringBuilder();
-        int from = 0;
-        for (double[] t : route) {
-            int found = -1;
-            for (int i = from; i < watch.samples.size() && found < 0; i++) {
-                double[] s = watch.samples.get(i);
-                if (Math.hypot(s[0] - t[0], s[1] - t[1]) <= ARRIVE_IN) {
-                    found = i;
+        assertTrue(name + ": routine-end never came; end pose (" + x + ", " + y + ")", watch.ended);
+        assertTrue(name + ": routine-end at " + watch.endTime + " s, not before " + AUTO_S, watch.endTime < AUTO_S);
+        assertNotNull(name + ": pickUp reported no plan", watch.route);
+        assertNotNull(name + ": pickUp reported no covered balls", watch.covered);
+        assertEquals(name + ": balls the plan sweeps", covered, watch.covered.length);
+        assertTrue(name + ": no aims", watch.route.length > 0);
+        // True track: each planned ball goes through the intake; nothing is bumped first.
+        boolean[] taken = new boolean[balls.length];
+        int[] takenAt = new int[balls.length];
+        double[] margin = new double[balls.length];
+        String bump = null;
+        for (int k = 0; k < watch.samples.size(); k++) {
+            double[] s = watch.samples.get(k);
+            double tx = Math.cos(s[2]);
+            double ty = Math.sin(s[2]);
+            for (int i = 0; i < balls.length; i++) {
+                if (taken[i]) {
+                    continue;
+                }
+                int c = BallPicker.coverage(s[0], s[1], tx, ty, balls[i][0], balls[i][1]);
+                if (c == BallPicker.HIT && bump == null) {
+                    bump = String.format(Locale.US, "ball (%.1f, %.1f) bumped at (%.2f, %.2f, %.1f deg)", balls[i][0],
+                            balls[i][1], s[0], s[1], Math.toDegrees(s[2]));
+                }
+                if (c == BallPicker.COVERED) {
+                    taken[i] = true;
+                    takenAt[i] = k;
+                    double lateral = Math.abs(-(balls[i][0] - s[0]) * ty + (balls[i][1] - s[1]) * tx);
+                    margin[i] = BallPicker.openingHalfWidth() - lateral;
                 }
             }
-            assertTrue(String.format("never got within %.1f in of target (%.1f, %.1f)", ARRIVE_IN, t[0], t[1]),
-                    found >= 0);
-            from = found;
-            double[] nearest = watch.samples.get(found);
-            double nearestDist = Math.hypot(nearest[0] - t[0], nearest[1] - t[1]);
-            double err = Math.abs(Math.toDegrees(Math.atan2(Math.sin(nearest[2] - t[2]), Math.cos(nearest[2] - t[2]))));
-            errs.append(String.format(" %.1f deg (%.1f in off)", err, nearestDist));
-            assertTrue(String.format("heading error %.1f deg at target (%.1f, %.1f), %.1f in off", err, t[0], t[1],
-                    nearestDist), err < HEADING_ERR_DEG);
         }
-        System.out.println("FloorPickupSim: heading error at each target:" + errs);
-        assertEquals("ticks past a wall (" + watch.firstBad + ")", 0, watch.ticksPastWall);
-        assertEquals("ticks on the hive frame (" + watch.firstBad + ")", 0, watch.ticksOnFrame);
+        StringBuilder sweeps = new StringBuilder();
+        for (double[] b : watch.covered) {
+            int i = indexOf(balls, b);
+            assertTrue(name + ": planned ball not on the field", i >= 0);
+            sweeps.append(taken[i] ? String.format(Locale.US, " (%.1f, %.1f) taken, %.2f in inside the opening;", b[0],
+                    b[1], margin[i]) : String.format(Locale.US, " (%.1f, %.1f) MISSED;", b[0], b[1]));
+        }
+        System.out.println(name + ": true-track intake:" + sweeps + (bump == null ? " no bumps" : " " + bump));
+        for (double[] b : watch.covered) {
+            assertTrue(String.format(Locale.US, "%s: ball (%.1f, %.1f) never went through the intake", name, b[0],
+                    b[1]), taken[indexOf(balls, b)]);
+        }
+        assertTrue(name + ": " + bump, bump == null);
+        assertNotNull(name + ": pickUp reported no curve end", watch.planEnd);
+        double off = Math.hypot(x - watch.planEnd[0], y - watch.planEnd[1]);
+        assertTrue(String.format(Locale.US, "%s: ends %.2f in from the curve end (%.2f, %.2f), at (%.2f, %.2f)", name,
+                off, watch.planEnd[0], watch.planEnd[1], x, y), off <= END_IN);
+        assertTrue(name + ": robot centre crossed to red: min x " + watch.minX, watch.minX >= MIN_X);
+        // The true robot centre passes over each ball in order: the closest approach after the previous ball's.
+        StringBuilder passes = new StringBuilder();
+        int from = 0;
+        int firstPass = -1;
+        for (double[] ball : watch.route) {
+            int best = -1;
+            double bestDist = Double.MAX_VALUE;
+            for (int i = from; i < watch.samples.size(); i++) {
+                double[] s = watch.samples.get(i);
+                double d = Math.hypot(s[0] - ball[0], s[1] - ball[1]);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = i;
+                }
+            }
+            passes.append(String.format(Locale.US, " (%.1f, %.1f): %.2f in at %.1f in/s;", ball[0], ball[1],
+                    bestDist, watch.speedAt(best)));
+            assertTrue(String.format(Locale.US, "%s: closest approach to ball (%.1f, %.1f) is %.2f in", name,
+                    ball[0], ball[1], bestDist), bestDist <= PASS_IN);
+            from = best;
+            if (firstPass < 0) {
+                firstPass = best;
+            }
+        }
+        System.out.println(name + ": closest approach to each ball:" + passes);
+        // No stops: from the first take or aim to the last, the true speed never drops near zero.
+        int spanFrom = firstPass;
+        int spanTo = from;
+        for (double[] b : watch.covered) {
+            int i = indexOf(balls, b);
+            spanFrom = Math.min(spanFrom, takenAt[i]);
+            spanTo = Math.max(spanTo, takenAt[i]);
+        }
+        double minSpeed = Double.MAX_VALUE;
+        double maxSpeed = 0;
+        int minAt = spanFrom;
+        for (int i = spanFrom; i <= spanTo; i++) {
+            double v = watch.speedAt(i);
+            if (v < minSpeed) {
+                minSpeed = v;
+                minAt = i;
+            }
+            maxSpeed = Math.max(maxSpeed, v);
+        }
+        double[] slow = watch.samples.get(minAt);
+        System.out.printf(Locale.US, "%s: speed from the first take to the last: min %.1f in/s at (%.1f, %.1f),"
+                + " max %.1f in/s%n", name, minSpeed, slow[0], slow[1], maxSpeed);
+        assertTrue(String.format(Locale.US, "%s: slowed to %.1f in/s at (%.1f, %.1f) between balls", name,
+                minSpeed, slow[0], slow[1]), minSpeed >= MIN_SPEED_IN_S);
+        assertEquals(name + ": ticks past a wall (" + watch.firstBad + ")", 0, watch.ticksPastWall);
+        assertEquals(name + ": ticks on the hive frame (" + watch.firstBad + ")", 0, watch.ticksOnFrame);
+    }
+
+    private static int indexOf(double[][] balls, double[] b) {
+        for (int i = 0; i < balls.length; i++) {
+            if (Math.abs(balls[i][0] - b[0]) < 1e-6 && Math.abs(balls[i][1] - b[1]) < 1e-6) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static double angleDeg(double a, double b) {
+        return Math.abs(Math.toDegrees(Math.atan2(Math.sin(a - b), Math.cos(a - b))));
+    }
+
+    @Test
+    public void pickUpDrivesOneCurveOverThreeBlueHalfBalls() {
+        Watch watch = run(FloorPickupSim.class, FloorPickupSim.START);
+        assertDroveTheCurve("FloorPickupSim", watch, FloorPickupSim.BALLS, 3);
+        // No start turn here: the curve leaves along the robot's heading (as odometry has it, a hair off START).
+        assertTrue(angleDeg(watch.points[0][2], FloorPickupSim.START[2]) < 5);
+    }
+
+    @Test
+    public void pickUpTurnsInPlaceFirstWhenTheFirstBallIsFarOffTheHeading() {
+        double[] start = FloorPickupSim.TurnFirst.START;
+        Watch watch = run(FloorPickupSim.TurnFirst.class, start);
+        assertNotNull("pickUp reported no curve", watch.points);
+        assertTrue("pickUp planned no curve", watch.points.length > 0);
+        double driveHeading = watch.points[0][2];
+        double planned = angleDeg(driveHeading, start[2]);
+        assertTrue("the plan has no start turn: drive heading " + planned + " deg off the start heading",
+                planned > 45);
+        // The turn happens in place: when the robot has first moved MOVED_IN from the start it already faces along
+        // the curve's start tangent.
+        int moved = -1;
+        for (int i = 0; i < watch.samples.size() && moved < 0; i++) {
+            double[] s = watch.samples.get(i);
+            if (Math.hypot(s[0] - start[0], s[1] - start[1]) > MOVED_IN) {
+                moved = i;
+            }
+        }
+        assertTrue("never moved", moved >= 0);
+        double err = angleDeg(watch.samples.get(moved)[2], driveHeading);
+        System.out.printf(Locale.US, "TurnFirst: planned start turn %.1f deg; heading error when the drive began %.1f"
+                + " deg%n", planned, err);
+        assertTrue(String.format(Locale.US, "heading %.1f deg off the start tangent when the drive began", err),
+                err < TURN_DONE_DEG);
+        assertDroveTheCurve("TurnFirst", watch, FloorPickupSim.TurnFirst.BALLS, 2);
+    }
+
+    @Test
+    public void pickUpSweepsAColumnAheadInOneNearStraightPass() {
+        Watch watch = run(FloorPickupSim.Column.class, FloorPickupSim.Column.START);
+        assertDroveTheCurve("Column", watch, FloorPickupSim.Column.BALLS, 4);
+        double turned = 0;
+        for (int i = 1; i < watch.points.length; i++) {
+            turned += angleDeg(watch.points[i][2], watch.points[i - 1][2]);
+        }
+        System.out.printf(Locale.US, "Column: %d aim(s), planned turning %.1f deg%n", watch.route.length, turned);
+        assertTrue("aims " + watch.route.length + ", turning " + turned, watch.route.length == 1 || turned < 10);
     }
 }

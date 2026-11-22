@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 public class BallPickerTest {
 
@@ -26,13 +27,21 @@ public class BallPickerTest {
 
     @Before
     public void setUp() {
-        saved = new double[] {BallPicker.MERGE_IN, BallPicker.HALF_MARGIN_IN, BallPicker.INTAKE_REACH_IN,
-                BallPicker.OVERSHOOT_IN};
+        saved = new double[] {BallPicker.MERGE_IN, BallPicker.HALF_MARGIN_IN, BallPicker.WALL_MARGIN_IN,
+                BallPicker.RUN_PAST_IN, BallPicker.START_TURN_DEG, BallPicker.HANDLE,
+                BallPicker.TURN_COST_IN_PER_RAD, BallPicker.MIN_RADIUS_IN, BallPicker.INTAKE_WIDTH_IN,
+                BallPicker.EDGE_GRAB_IN};
         savedMax = BallPicker.MAX_BALLS;
         BallPicker.MERGE_IN = 3;
         BallPicker.HALF_MARGIN_IN = 2;
-        BallPicker.INTAKE_REACH_IN = 8.3;
-        BallPicker.OVERSHOOT_IN = 3;
+        BallPicker.WALL_MARGIN_IN = 1;
+        BallPicker.RUN_PAST_IN = 6;
+        BallPicker.START_TURN_DEG = 45;
+        BallPicker.HANDLE = 0.35;
+        BallPicker.TURN_COST_IN_PER_RAD = 12;
+        BallPicker.MIN_RADIUS_IN = 8;
+        BallPicker.INTAKE_WIDTH_IN = 12.75;
+        BallPicker.EDGE_GRAB_IN = 0;
         BallPicker.MAX_BALLS = 4;
         savedFrame = new double[] {Field.FRAME_MIN_X, Field.FRAME_MAX_X, Field.FRAME_MIN_Y, Field.FRAME_MAX_Y};
         Field.FRAME_MIN_X = 52.5 - (144 - Field.SIZE_IN) / 2;
@@ -45,8 +54,15 @@ public class BallPickerTest {
     public void tearDown() {
         BallPicker.MERGE_IN = saved[0];
         BallPicker.HALF_MARGIN_IN = saved[1];
-        BallPicker.INTAKE_REACH_IN = saved[2];
-        BallPicker.OVERSHOOT_IN = saved[3];
+        BallPicker.WALL_MARGIN_IN = saved[2];
+        BallPicker.RUN_PAST_IN = saved[3];
+        BallPicker.START_TURN_DEG = saved[4];
+        BallPicker.HANDLE = saved[5];
+        BallPicker.TURN_COST_IN_PER_RAD = saved[6];
+        BallPicker.MIN_RADIUS_IN = saved[7];
+        BallPicker.INTAKE_WIDTH_IN = saved[8];
+        BallPicker.EDGE_GRAB_IN = saved[9];
+        BallPicker.boundPruning = true;
         BallPicker.MAX_BALLS = savedMax;
         Field.FRAME_MIN_X = savedFrame[0];
         Field.FRAME_MAX_X = savedFrame[1];
@@ -58,16 +74,45 @@ public class BallPickerTest {
         return new FloorBall(x, y);
     }
 
-    private static double pathLength(Pose start, List<Pose> route) {
-        double total = 0;
-        double x = start.x();
-        double y = start.y();
-        for (Pose p : route) {
-            total += Math.hypot(p.x() - x, p.y() - y);
-            x = p.x();
-            y = p.y();
+    private static List<FloorBall> balls(FloorBall... balls) {
+        return Arrays.asList(balls);
+    }
+
+    private static double angleDeg(double a, double b) {
+        return Math.abs(Math.toDegrees(Math.atan2(Math.sin(a - b), Math.cos(a - b))));
+    }
+
+    /** The planner's per-sample rule, for blue. */
+    private static boolean fitsBlue(double x, double y, double heading) {
+        return x >= Field.SIZE_IN / 2 && Field.insideWalls(x, y, heading, BallPicker.WALL_MARGIN_IN)
+                && Field.clearOfFrame(x, y, heading, 0);
+    }
+
+    private static void assertEverySampleFits(BallCurve curve) {
+        assertFalse(curve.isEmpty());
+        for (Pose p : curve.samples()) {
+            assertTrue(String.format(Locale.US, "sample (%.2f, %.2f, %.1f deg) does not fit", p.x(), p.y(),
+                    Math.toDegrees(p.heading())), fitsBlue(p.x(), p.y(), p.heading()));
         }
-        return total;
+    }
+
+    /** The plan takes exactly these balls (the aims may be heading-line points rather than the centres). */
+    private static void assertCovers(BallCurve curve, FloorBall... expected) {
+        List<FloorBall> got = curve.covered();
+        assertEquals(expected.length, got.size());
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i].x, got.get(i).x, EPS);
+            assertEquals(expected[i].y, got.get(i).y, EPS);
+        }
+    }
+
+    private static void assertBallsAt(BallCurve curve, FloorBall... expected) {
+        List<Pose> got = curve.aims();
+        assertEquals(expected.length, got.size());
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i].x, got.get(i).x(), EPS);
+            assertEquals(expected[i].y, got.get(i).y(), EPS);
+        }
     }
 
     @Test
@@ -89,88 +134,285 @@ public class BallPickerTest {
         assertFalse(BallPicker.ballOnOurHalf(Alliance.RED, mid + 10));
     }
 
+    // ---- curve shape ----
+
     @Test
-    public void oneBallTargetStopsShortSoTheBallEndsInTheIntake() {
+    public void theCurvePassesThroughEveryBallCentreAndRunsPastTheLast() {
         Pose start = new Pose(110, 30, 0);
-        List<Pose> route = BallPicker.route(start, Collections.singletonList(ball(130, 30)), Alliance.BLUE, 4);
-        assertEquals(1, route.size());
-        assertEquals(130 - (8.3 - 3), route.get(0).x(), EPS);
-        assertEquals(30, route.get(0).y(), EPS);
-        assertEquals(0, route.get(0).heading(), EPS);
+        List<FloorBall> ordered = balls(ball(125, 25), ball(132, 40), ball(120, 50));
+        BallCurve curve = BallPicker.curve(start, ordered);
+        assertEquals(3, curve.aimCount());
+        assertEquals(4, curve.segmentCount());
+        double[] p0 = curve.point(0, 0);
+        assertEquals(110, p0[0], 1e-9);
+        assertEquals(30, p0[1], 1e-9);
+        for (int i = 0; i < ordered.size(); i++) {
+            double[] end = curve.point(i, 1);
+            double[] next = curve.point(i + 1, 0);
+            assertEquals(ordered.get(i).x, end[0], 1e-9);
+            assertEquals(ordered.get(i).y, end[1], 1e-9);
+            assertEquals(ordered.get(i).x, next[0], 1e-9);
+            assertEquals(ordered.get(i).y, next[1], 1e-9);
+        }
+        assertBallsAt(curve, ordered.toArray(new FloorBall[0]));
+        // P(n+1) is RUN_PAST_IN beyond the last ball, along the tangent there.
+        Pose last = curve.aims().get(2);
+        Pose end = curve.end();
+        assertEquals(6, Math.hypot(end.x() - last.x(), end.y() - last.y()), 1e-9);
+        assertEquals(0, angleDeg(Math.atan2(end.y() - last.y(), end.x() - last.x()), last.heading()), 1e-6);
+        assertEquals(0, angleDeg(end.heading(), last.heading()), 1e-6);
+    }
+
+    @Test
+    public void theCurveIsSmoothAtEveryJoint() {
+        Pose start = new Pose(110, 30, 0);
+        BallCurve curve = BallPicker.curve(start, balls(ball(125, 25), ball(132, 40), ball(120, 50)));
+        for (int seg = 1; seg < curve.segmentCount(); seg++) {
+            double before = curve.heading(seg - 1, 1 - 1e-6);
+            double after = curve.heading(seg, 1e-6);
+            assertTrue("joint " + seg + " turns " + angleDeg(before, after) + " deg", angleDeg(before, after) < 1);
+        }
+        // Interior tangent = direction from the previous point to the next one.
+        assertEquals(0, angleDeg(curve.aims().get(0).heading(), Math.atan2(40 - 30, 132 - 110)), 1e-6);
+        assertEquals(0, angleDeg(curve.aims().get(1).heading(), Math.atan2(50 - 25, 120 - 125)), 1e-6);
+    }
+
+    @Test
+    public void samplesAreAtMostOneInchApart() {
+        BallCurve curve = BallPicker.curve(new Pose(110, 30, 0), balls(ball(125, 25), ball(132, 40), ball(120, 50)));
+        List<Pose> samples = curve.samples();
+        assertTrue(samples.size() > 40);
+        for (int i = 1; i < samples.size(); i++) {
+            double gap = Math.hypot(samples.get(i).x() - samples.get(i - 1).x(),
+                    samples.get(i).y() - samples.get(i - 1).y());
+            assertTrue("gap " + gap, gap <= BallPicker.SAMPLE_IN + 1e-9);
+        }
+    }
+
+    @Test
+    public void theStartTangentIsTheRobotHeadingWhenTheFirstBallIsWithinStartTurnDeg() {
+        // Bearing 26.6 deg: no turn in place, the curve leaves along the robot's heading.
+        BallCurve gentle = BallPicker.curve(new Pose(110, 30, 0), balls(ball(130, 40)));
+        assertFalse(gentle.startTurn());
+        assertEquals(0, angleDeg(gentle.heading(0, 0), 0), 1e-6);
+        assertEquals(0, angleDeg(gentle.start().heading(), 0), 1e-6);
+        // Bearing 76 deg: turn in place to face the ball, then leave straight at it.
+        BallCurve sharp = BallPicker.curve(new Pose(110, 30, 0), balls(ball(115, 50)));
+        assertTrue(sharp.startTurn());
+        double facing = Math.atan2(20, 5);
+        assertEquals(0, angleDeg(sharp.heading(0, 0), facing), 1e-6);
+        assertEquals(0, angleDeg(sharp.start().heading(), facing), 1e-6);
+        assertEquals(0, angleDeg(sharp.robotHeading(), 0), 1e-6);
+    }
+
+    // ---- scoring ----
+
+    @Test
+    public void aSharpTurnOrderCostsMoreThanAGentleOneAndThePlannerPicksTheGentleOne() {
+        // A and B are mirror images through the robot centre, so both orders' curves have the same length; the
+        // robot faces 5 deg, so A first starts with a smaller turn in place than B first. (Found by search: with
+        // MIN_RADIUS_IN = 8 and no bumping, most mirror pairs have one order that cannot be driven.)
+        FloorBall a = ball(114, 88);
+        FloorBall b = ball(106, 64);
+        Pose start = new Pose(110, 76, Math.toRadians(5));
+        double gentle = BallPicker.cost(start, balls(a, b), Alliance.BLUE);
+        double sharp = BallPicker.cost(start, balls(b, a), Alliance.BLUE);
+        assertTrue("gentle " + gentle + " sharp " + sharp, gentle < sharp);
+        // The difference is mostly the turn cost: without it the two are within a few inches.
+        BallPicker.TURN_COST_IN_PER_RAD = 0;
+        double gentleLength = BallPicker.cost(start, balls(a, b), Alliance.BLUE);
+        double sharpLength = BallPicker.cost(start, balls(b, a), Alliance.BLUE);
+        assertTrue(Math.abs(gentleLength - sharpLength) < (sharp - gentle) / 2);
+        BallPicker.TURN_COST_IN_PER_RAD = 12;
+        assertBallsAt(BallPicker.route(start, balls(b, a), Alliance.BLUE, 2), a, b);
+    }
+
+    @Test
+    public void theRouteBeatsEveryAimSequence() {
+        // Brute force over every sequence of up to 3 aims (ball centres and the side-by-side midpoint): none covers
+        // more balls, and none covering as many is cheaper.
+        Pose start = new Pose(110, 30, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(104, 48), ball(120, 52), ball(124, 60), ball(108, 72));
+        BallCurve best = BallPicker.route(start, balls, Alliance.BLUE, 3);
+        assertFalse(best.isEmpty());
+        assertEverySampleFits(best);
+        assertNoBumps(best, balls);
+        List<FloorBall> aims = new ArrayList<>(balls);
+        aims.add(ball(122, 56));
+        int checked = 0;
+        for (List<FloorBall> seq : sequences(aims, 3)) {
+            BallCurve c = BallPicker.check(start, seq, balls, Alliance.BLUE, 3);
+            if (c.isEmpty() || c.cost() == Double.POSITIVE_INFINITY) {
+                continue;
+            }
+            checked++;
+            int n = c.covered().size();
+            assertTrue("a sequence covers more: " + n, n <= best.covered().size());
+            if (n == best.covered().size()) {
+                assertTrue("a sequence is cheaper: " + c.cost() + " < " + best.cost(), best.cost() <= c.cost() + EPS);
+            }
+        }
+        assertTrue(checked > 3);
+    }
+
+    /** Every sequence of 1..most distinct items. */
+    private static List<List<FloorBall>> sequences(List<FloorBall> items, int most) {
+        List<List<FloorBall>> out = new ArrayList<>();
+        grow(items, most, new ArrayList<FloorBall>(), out);
+        return out;
+    }
+
+    private static void grow(List<FloorBall> items, int most, List<FloorBall> seq, List<List<FloorBall>> out) {
+        if (!seq.isEmpty()) {
+            out.add(new ArrayList<>(seq));
+        }
+        if (seq.size() == most) {
+            return;
+        }
+        for (FloorBall b : items) {
+            if (!seq.contains(b)) {
+                seq.add(b);
+                grow(items, most, seq, out);
+                seq.remove(seq.size() - 1);
+            }
+        }
+    }
+
+    // ---- safety ----
+
+    @Test
+    public void anOrderWhoseCurveSwingsIntoTheHiveFrameIsRejected() {
+        // Up to a ball by the far wall, then back down: the hairpin swings left into the frame.
+        assertBulgingOrderIsRejected(new Pose(108, 66, Math.toRadians(120)), balls(ball(102, 121), ball(114, 60)));
+    }
+
+    @Test
+    public void anOrderWhoseCurveSwingsIntoAWallIsRejected() {
+        // Down to a ball by the right wall, then back up: the hairpin swings into the right wall.
+        assertBulgingOrderIsRejected(new Pose(125, 95, Math.toRadians(313)), balls(ball(124, 36), ball(109, 100)));
+    }
+
+    /**
+     * Every ball centre, and the straight legs between them (heading along each leg), fit; the curve for this order
+     * leaves the safe area. The planner must reject it and take another order or fewer balls.
+     */
+    private static void assertBulgingOrderIsRejected(Pose start, List<FloorBall> bad) {
+        assertTrue("straight legs should fit", straightLegsFit(start, bad));
+        BallCurve curve = BallPicker.curve(start, bad);
+        assertFalse(curve.startTurn());
+        boolean outside = false;
+        for (Pose p : curve.samples()) {
+            outside |= !fitsBlue(p.x(), p.y(), p.heading());
+        }
+        assertTrue("the curve should leave the safe area", outside);
+        assertEquals(Double.POSITIVE_INFINITY, BallPicker.cost(start, bad, Alliance.BLUE), 0);
+        BallCurve chosen = BallPicker.route(start, bad, Alliance.BLUE, bad.size());
+        assertEverySampleFits(chosen);
+        // Another order or fewer balls (with MIN_RADIUS_IN the reversed order is a hairpin too).
+        boolean same = chosen.aimCount() == bad.size();
+        for (int i = 0; same && i < bad.size(); i++) {
+            same = Math.abs(chosen.aims().get(i).x() - bad.get(i).x) < EPS
+                    && Math.abs(chosen.aims().get(i).y() - bad.get(i).y) < EPS;
+        }
+        assertFalse("the planner chose the bulging order", same);
+    }
+
+    /** Straight legs P0 -> P1 -> ... -> Pn (heading along each leg) fit, sampled every half inch. */
+    private static boolean straightLegsFit(Pose start, List<FloorBall> ordered) {
+        double x = start.x();
+        double y = start.y();
+        for (FloorBall b : ordered) {
+            double h = Math.atan2(b.y - y, b.x - x);
+            double d = Math.hypot(b.x - x, b.y - y);
+            int steps = (int) Math.ceil(d / 0.5);
+            for (int s = 0; s <= steps; s++) {
+                double t = (double) s / steps;
+                if (!fitsBlue(x + (b.x - x) * t, y + (b.y - y) * t, h)) {
+                    return false;
+                }
+            }
+            x = b.x;
+            y = b.y;
+        }
+        return true;
     }
 
     @Test
     public void ballsOnTheOtherHalfAreNeverPicked() {
         Pose start = new Pose(110, 30, 0);
-        List<Pose> route = BallPicker.route(start, Arrays.asList(ball(40, 30), ball(120, 25)), Alliance.BLUE, 4);
-        assertEquals(1, route.size());
-        for (Pose p : route) {
-            assertTrue(p.x() >= Field.SIZE_IN / 2);
-        }
+        BallCurve route = BallPicker.route(start, balls(ball(40, 30), ball(122, 29)), Alliance.BLUE, 4);
+        assertCovers(route, ball(122, 29));
     }
 
     @Test
     public void aBallAgainstTheWallThatTheRobotCannotReachIsDropped() {
         Pose start = new Pose(110, 30, 0);
-        // A ball tight in the corner: the intake would have to go through the wall to reach it.
-        List<Pose> route = BallPicker.route(start, Collections.singletonList(ball(140.5, 1)), Alliance.BLUE, 4);
-        assertTrue(route.isEmpty());
+        // The robot centre over this ball puts the footprint through the right wall at any heading.
+        assertTrue(BallPicker.route(start, balls(ball(140.5, 1)), Alliance.BLUE, 4).isEmpty());
+        assertTrue(BallPicker.route(start, balls(ball(136, 60)), Alliance.BLUE, 4).isEmpty());
     }
 
     @Test
     public void aBallNearTheWallThatIsReachableIsPicked() {
-        Pose start = new Pose(110, 30, 0);
-        List<Pose> route = BallPicker.route(start, Collections.singletonList(ball(130, 12)), Alliance.BLUE, 4);
-        assertEquals(1, route.size());
-        Pose p = route.get(0);
-        assertTrue(Field.insideWalls(p.x(), p.y(), p.heading(), 0));
+        // Driving along the bottom wall: the footprint passes about 2.3 in above it.
+        Pose start = new Pose(100, 14, 0);
+        BallCurve route = BallPicker.route(start, balls(ball(118, 12)), Alliance.BLUE, 4);
+        assertCovers(route, ball(118, 12));
+        assertEverySampleFits(route);
     }
 
     @Test
     public void aTurnInPlaceThatSweepsThroughAWallIsRejected() {
-        // Ball straight behind: the 180 deg turn at the start passes 45 deg, where the footprint reaches 10.5 in
-        // below the centre. At y = 10 that is through the wall, though both ends of the turn fit.
-        List<FloorBall> behind = Collections.singletonList(ball(90, 10));
-        assertTrue(BallPicker.route(new Pose(110, 10, 0), behind, Alliance.BLUE, 4).isEmpty());
+        // Ball straight behind: the 180 deg start turn passes 45 deg, where the footprint reaches 10.5 in below the
+        // centre. At y = 10 that is through the wall, though both ends of the turn fit.
+        assertTrue(BallPicker.route(new Pose(110, 10, 0), balls(ball(90, 10)), Alliance.BLUE, 4).isEmpty());
         // The same turn 4 in further from the wall clears.
-        assertEquals(1, BallPicker.route(new Pose(110, 14, 0), Collections.singletonList(ball(90, 14)),
-                Alliance.BLUE, 4).size());
+        BallCurve clear = BallPicker.route(new Pose(110, 14, 0), balls(ball(90, 14)), Alliance.BLUE, 4);
+        assertEquals(1, clear.aimCount());
+        assertTrue(clear.startTurn());
     }
 
     @Test
     public void theWallMarginKeepsTheBumperOffTheWall() {
         // Facing +x at y = 9.5 the footprint is 1.44 in off the wall: fine at 1 in, not at 2 in.
         Pose start = new Pose(110, 9.5, 0);
-        List<FloorBall> ahead = Collections.singletonList(ball(130, 9.5));
-        assertEquals(1, BallPicker.route(start, ahead, Alliance.BLUE, 4).size());
-        double saved = BallPicker.WALL_MARGIN_IN;
-        try {
-            BallPicker.WALL_MARGIN_IN = 2;
-            assertTrue(BallPicker.route(start, ahead, Alliance.BLUE, 4).isEmpty());
-        } finally {
-            BallPicker.WALL_MARGIN_IN = saved;
-        }
+        List<FloorBall> ahead = balls(ball(120, 9.5));
+        assertEquals(1, BallPicker.route(start, ahead, Alliance.BLUE, 4).aimCount());
+        BallPicker.WALL_MARGIN_IN = 2;
+        assertTrue(BallPicker.route(start, ahead, Alliance.BLUE, 4).isEmpty());
     }
 
     @Test
-    public void redGetsTheBlueRouteRotatedAboutTheFieldCentre() {
-        Pose start = new Pose(100, 30, 0.3);
-        // Left to right is clearly the shortest order, so there is no tie to break differently on red.
-        List<FloorBall> balls = Arrays.asList(ball(125, 22), ball(112, 32), ball(120, 45));
-        List<Pose> blue = BallPicker.route(start, balls, Alliance.BLUE, 3);
+    public void redGetsTheBlueCurveRotatedAboutTheFieldCentre() {
+        Pose start = new Pose(110, 30, Math.PI / 2 + 0.1);
+        List<FloorBall> balls = balls(ball(112, 45), ball(108, 58), ball(113, 72));
+        BallCurve blue = BallPicker.route(start, balls, Alliance.BLUE, 3);
         List<FloorBall> mirrored = new ArrayList<>();
         for (FloorBall b : balls) {
             mirrored.add(ball(Field.SIZE_IN - b.x, Field.SIZE_IN - b.y));
         }
-        List<Pose> red = BallPicker.route(Field.rotate180(start), mirrored, Alliance.RED, 3);
-        assertEquals(3, blue.size());
+        BallCurve red = BallPicker.route(Field.rotate180(start), mirrored, Alliance.RED, 3);
+        assertEquals(3, blue.covered().size());
+        assertEquals(blue.aimCount(), red.aimCount());
+        assertEquals(blue.covered().size(), red.covered().size());
+        for (int i = 0; i < blue.covered().size(); i++) {
+            assertEquals(Field.SIZE_IN - blue.covered().get(i).x, red.covered().get(i).x, EPS);
+            assertEquals(Field.SIZE_IN - blue.covered().get(i).y, red.covered().get(i).y, EPS);
+        }
+        assertEquals(blue.startTurn(), red.startTurn());
+        assertEquals(blue.cost(), red.cost(), 1e-6);
+        assertSameRotated(blue.aims(), red.aims());
+        assertSameRotated(blue.samples(), red.samples());
+        assertSameRotated(Collections.singletonList(blue.end()), Collections.singletonList(red.end()));
+    }
+
+    private static void assertSameRotated(List<Pose> blue, List<Pose> red) {
         assertEquals(blue.size(), red.size());
         for (int i = 0; i < blue.size(); i++) {
             Pose expected = Field.rotate180(blue.get(i));
             assertEquals(expected.x(), red.get(i).x(), EPS);
             assertEquals(expected.y(), red.get(i).y(), EPS);
-            assertEquals(Math.sin(expected.heading()), Math.sin(red.get(i).heading()), EPS);
-            assertEquals(Math.cos(expected.heading()), Math.cos(red.get(i).heading()), EPS);
+            assertEquals(0, angleDeg(expected.heading(), red.get(i).heading()), 1e-4);
         }
     }
 
@@ -178,77 +420,387 @@ public class BallPickerTest {
     public void unreachableBallsDoNotCrowdOutAReachableOne() {
         Pose start = new Pose(110, 30, 0);
         List<FloorBall> balls = new ArrayList<>();
-        // Nine balls along the right wall, all nearer than the reachable one; the intake would go through the wall.
+        // Nine balls along the right wall, all nearer than the reachable one; the robot cannot drive over any.
         for (int i = 0; i < 9; i++) {
             balls.add(ball(140.5, 22 + 4 * i));
         }
         balls.add(ball(115, 100));
-        List<Pose> route = BallPicker.route(start, balls, Alliance.BLUE, 4);
-        assertEquals(1, route.size());
-        assertEquals(115, route.get(0).x(), 1);
-        assertTrue(route.get(0).y() > 90);
+        BallCurve route = BallPicker.route(start, balls, Alliance.BLUE, 4);
+        assertBallsAt(route, ball(115, 100));
+        assertEverySampleFits(route);
     }
 
     @Test
     public void aRobotOverTheCentreLineGetsNoRoute() {
         Pose start = new Pose(Field.SIZE_IN / 2 - 3, 30, 0);
-        assertTrue(BallPicker.route(start, Arrays.asList(ball(100, 30), ball(110, 40)), Alliance.BLUE, 4).isEmpty());
+        assertTrue(BallPicker.route(start, balls(ball(100, 30), ball(110, 40)), Alliance.BLUE, 4).isEmpty());
     }
 
     @Test
-    public void nearTheCentreLineEveryTargetStaysOnOurHalf() {
-        Pose start = new Pose(Field.SIZE_IN / 2 + 1, 30, Math.PI / 2);
-        List<FloorBall> balls = Arrays.asList(ball(Field.SIZE_IN / 2 + 3, 60), ball(Field.SIZE_IN / 2 + 8, 45),
-                ball(Field.SIZE_IN / 2 + 3, 20));
-        List<Pose> route = BallPicker.route(start, balls, Alliance.BLUE, 3);
+    public void nearTheCentreLineTheCurveStaysOnOurHalf() {
+        double mid = Field.SIZE_IN / 2;
+        // Facing down the field 1 in from the centre line (below the frame), two balls ahead to either side.
+        Pose start = new Pose(mid + 1, 36, -Math.PI / 2);
+        List<FloorBall> balls = balls(ball(mid + 3, 24), ball(mid + 12, 20));
+        BallCurve route = BallPicker.route(start, balls, Alliance.BLUE, 3);
         assertFalse(route.isEmpty());
-        for (Pose p : route) {
-            assertTrue(p.x() >= Field.SIZE_IN / 2);
+        for (Pose p : route.samples()) {
+            assertTrue("x " + p.x(), p.x() >= mid);
         }
     }
 
     @Test
-    public void aBallWhoseTargetPutsTheRobotInTheHiveFrameIsNotPicked() {
-        // Ball 3 in past the frame's right edge: the robot centre stops 8.3 - 3 = 5.3 in beyond it, so the 9.70 in
-        // front bumper reaches 1.4 in into the frame.
+    public void aBallThatPutsTheRobotInTheHiveFrameIsNotPicked() {
+        // Ball 3 in past the frame's right edge: with the centre over it the 9.70 in front bumper is in the frame.
         Pose start = new Pose(115, 70, Math.PI);
-        List<Pose> route = BallPicker.route(start, Collections.singletonList(ball(Field.FRAME_MAX_X + 3, 70)),
-                Alliance.BLUE, 4);
-        assertTrue(route.isEmpty());
+        assertTrue(BallPicker.route(start, balls(ball(Field.FRAME_MAX_X + 3, 70)), Alliance.BLUE, 4).isEmpty());
     }
 
     @Test
     public void picksAtMostMaxBallsAndPrefersMoreBalls() {
         Pose start = new Pose(110, 30, Math.toRadians(90));
-        List<FloorBall> balls = Arrays.asList(ball(110, 50), ball(120, 50), ball(125, 40), ball(115, 20),
-                ball(105, 15));
-        assertEquals(4, BallPicker.route(start, balls, Alliance.BLUE, 4).size());
-        assertEquals(2, BallPicker.route(start, balls, Alliance.BLUE, 2).size());
+        // A loose column, 16-18 in apart: a pass can stop after any ball without touching the next.
+        List<FloorBall> balls = balls(ball(111, 46), ball(108, 63), ball(112, 81), ball(109, 98), ball(112, 115));
+        assertEquals(4, BallPicker.route(start, balls, Alliance.BLUE, 4).covered().size());
+        assertEquals(2, BallPicker.route(start, balls, Alliance.BLUE, 2).covered().size());
         BallPicker.MAX_BALLS = 3;
-        assertEquals(3, BallPicker.route(start, balls, Alliance.BLUE, 4).size());
-    }
-
-    @Test
-    public void bestOrderIsTheShortestOfAllOrders() {
-        Pose start = new Pose(110, 30, 0);
-        List<FloorBall> balls = Arrays.asList(ball(130, 20), ball(115, 15), ball(125, 35));
-        List<Pose> best = BallPicker.route(start, balls, Alliance.BLUE, 3);
-        assertEquals(3, best.size());
-        double bestLength = pathLength(start, best);
-        int[][] orders = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
-        for (int[] order : orders) {
-            List<FloorBall> ordered = new ArrayList<>();
-            for (int i : order) {
-                ordered.add(balls.get(i));
-            }
-            List<Pose> fixed = BallPicker.targets(start, ordered);
-            assertTrue(bestLength <= pathLength(start, fixed) + EPS);
-        }
+        assertEquals(3, BallPicker.route(start, balls, Alliance.BLUE, 4).covered().size());
     }
 
     @Test
     public void noBallsNoRoute() {
         assertTrue(BallPicker.route(new Pose(110, 30, 0), Collections.<FloorBall>emptyList(), Alliance.BLUE, 4)
                 .isEmpty());
+        assertTrue(BallPicker.route(new Pose(110, 30, 0), balls(ball(125, 25)), Alliance.BLUE, 0).isEmpty());
+    }
+
+    @Test
+    public void aHairpinOrderIsRejectedForItsCurvature() {
+        // Up to A, then back down-right to B 7 in away: the curve doubles back through a radius far under 8 in.
+        // Everything else about it is safe (it is fine with no radius limit), so the curvature alone rejects it.
+        Pose start = new Pose(105, 30, Math.toRadians(90));
+        FloorBall a = ball(105, 50);
+        FloorBall b = ball(110, 45);
+        BallPicker.MIN_RADIUS_IN = 0;
+        assertTrue(BallPicker.cost(start, balls(a, b), Alliance.BLUE) < Double.POSITIVE_INFINITY);
+        BallPicker.MIN_RADIUS_IN = 8;
+        assertTrue(maxCurvature(BallPicker.curve(start, balls(a, b))) > 1.0 / 8);
+        assertEquals(Double.POSITIVE_INFINITY, BallPicker.cost(start, balls(a, b), Alliance.BLUE), 0);
+        BallCurve chosen = BallPicker.route(start, balls(a, b), Alliance.BLUE, 2);
+        assertFalse(chosen.isEmpty());
+        assertEverySampleFits(chosen);
+        // The planner checks the radius at its safety samples (<= 1 in apart); between them the peak can be a hair
+        // higher, so allow 5 %.
+        assertTrue("chosen curve too tight", maxCurvature(chosen) <= 1.05 / 8);
+        assertFalse("the hairpin order was chosen", chosen.aimCount() == 2
+                && Math.abs(chosen.aims().get(0).y() - 50) < EPS);
+    }
+
+    @Test
+    public void everyPlannedCurveRespectsTheMinimumRadius() {
+        Pose start = new Pose(110, 30, Math.toRadians(90));
+        List<FloorBall> balls = balls(ball(110, 50), ball(120, 52), ball(125, 40), ball(115, 65), ball(105, 75));
+        BallCurve route = BallPicker.route(start, balls, Alliance.BLUE, 4);
+        assertFalse(route.isEmpty());
+        assertTrue("max curvature " + maxCurvature(route), maxCurvature(route) <= 1.05 / BallPicker.MIN_RADIUS_IN);
+    }
+
+    private static double maxCurvature(BallCurve curve) {
+        double worst = 0;
+        for (int seg = 0; seg < curve.segmentCount(); seg++) {
+            for (int s = 0; s <= 400; s++) {
+                worst = Math.max(worst, curve.curvature(seg, s / 400.0));
+            }
+        }
+        return worst;
+    }
+
+    @Test
+    public void theAllocationFreeFootprintCheckAgreesWithField() {
+        int checked = 0;
+        for (double x = -2; x <= Field.SIZE_IN + 2; x += 1.25) {
+            for (double y = -2; y <= Field.SIZE_IN + 2; y += 1.25) {
+                for (int deg = 0; deg < 360; deg += 15) {
+                    double h = Math.toRadians(deg);
+                    boolean field = Field.insideWalls(x, y, h, BallPicker.WALL_MARGIN_IN)
+                            && Field.clearOfFrame(x, y, h, 0);
+                    assertEquals(String.format(Locale.US, "(%.2f, %.2f, %d deg)", x, y, deg), field,
+                            BallPicker.footprintFits(x, y, h));
+                    checked++;
+                }
+            }
+        }
+        assertTrue(checked > 300000);
+    }
+
+    // ---- intake coverage ----
+
+    @Test
+    public void coverageIsTheWholeBallInsideTheOpeningAsTheFrontPasses() {
+        // Robot at the origin facing +x: forward = x, left = y. Opening half-width for the whole ball: 4.975 in.
+        assertEquals(BallPicker.COVERED, BallPicker.coverage(0, 0, 1, 0, 9.0, 4.9));
+        assertEquals(BallPicker.COVERED, BallPicker.coverage(0, 0, 1, 0, 0.5, -4.9));
+        assertEquals(BallPicker.HIT, BallPicker.coverage(0, 0, 1, 0, 5, 5.1));
+        assertEquals(BallPicker.HIT, BallPicker.coverage(0, 0, 1, 0, 5, -8.0));
+        assertEquals(BallPicker.HIT, BallPicker.coverage(0, 0, 1, 0, -3, 0));
+        assertEquals(BallPicker.CLEAR, BallPicker.coverage(0, 0, 1, 0, 10.5, 0));
+        assertEquals(BallPicker.CLEAR, BallPicker.coverage(0, 0, 1, 0, 5, 8.5));
+        assertEquals(BallPicker.CLEAR, BallPicker.coverage(0, 0, 1, 0, -7.5, 0));
+        // Facing +y: the same ball 9 in ahead, 4.9 in to the right.
+        assertEquals(BallPicker.COVERED, BallPicker.coverage(0, 0, 0, 1, 4.9, 9.0));
+        BallPicker.EDGE_GRAB_IN = 0.5;
+        assertEquals(BallPicker.COVERED, BallPicker.coverage(0, 0, 1, 0, 5, 5.1));
+    }
+
+    @Test
+    public void aColumnStraightAheadIsOneStraightPass() {
+        // Four balls 8-12 in apart ahead of the robot, within +-3 in of its heading line.
+        Pose start = new Pose(105, 20, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(107, 36), ball(102, 46), ball(108, 56), ball(103, 67));
+        BallCurve route = BallPicker.route(start, balls, Alliance.BLUE, 4);
+        assertEquals(4, route.covered().size());
+        assertNoBumps(route, balls);
+        double turned = turning(route);
+        System.out.printf(Locale.US, "BallPicker: column plan %d aim(s), %.1f deg of turning, worst coverage margin"
+                + " %.2f in%n", route.aimCount(), turned, worstMargin(route, balls));
+        assertTrue("aims " + route.aimCount() + ", turning " + turned + " deg",
+                route.aimCount() == 1 || turned < 10);
+    }
+
+    @Test
+    public void aColumnAtTheFullSpreadIsOneStraightPassAlongTheHeading() {
+        // The requirement's envelope: laterals up to +-4.7 in of the heading line, 8-12 in apart forward. Only a pass
+        // within a hair of the heading line takes all four.
+        Pose start = new Pose(105, 20, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(109.7, 36), ball(100.3, 46), ball(109.5, 56), ball(100.5, 67));
+        BallCurve route = BallPicker.route(start, balls, Alliance.BLUE, 4);
+        assertEquals(4, route.covered().size());
+        assertNoBumps(route, balls);
+        double turned = turning(route);
+        System.out.printf(Locale.US, "BallPicker: full-spread column plan %d aim(s), %.1f deg of turning, worst"
+                + " coverage margin %.2f in%n", route.aimCount(), turned, worstMargin(route, balls));
+        assertTrue("aims " + route.aimCount() + ", turning " + turned + " deg",
+                route.aimCount() == 1 || turned < 10);
+    }
+
+    @Test
+    public void everyAimHasABall() {
+        Pose start = new Pose(105, 20, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(109.7, 36), ball(100.3, 46), ball(109.5, 56), ball(100.5, 67),
+                ball(120, 50), ball(127, 52));
+        for (FloorBall aim : BallPicker.aims(start, balls)) {
+            boolean near = false;
+            for (FloorBall b : balls) {
+                near |= Math.hypot(b.x - aim.x, b.y - aim.y) <= BallPicker.openingHalfWidth() + 1e-6;
+            }
+            assertTrue("aim (" + aim.x + ", " + aim.y + ") has no ball", near);
+        }
+    }
+
+    @Test
+    public void twoBallsFarApartSidewaysNeedTwoAims() {
+        Pose start = new Pose(110, 20, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(104, 45), ball(124, 75));
+        BallCurve route = BallPicker.route(start, balls, Alliance.BLUE, 4);
+        assertEquals(2, route.covered().size());
+        assertEquals(2, route.aimCount());
+        assertNoBumps(route, balls);
+    }
+
+    @Test
+    public void aPairMidpointAimTakesTwoSideBySideBalls() {
+        // 8 in apart across the path: aiming at either centre puts the other under a side bumper.
+        Pose start = new Pose(110, 20, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(113, 50), ball(121, 50));
+        assertEquals(Double.POSITIVE_INFINITY,
+                BallPicker.check(start, balls(ball(113, 50)), balls, Alliance.BLUE, 4).cost(), 0);
+        BallCurve route = BallPicker.route(start, balls, Alliance.BLUE, 4);
+        assertEquals(2, route.covered().size());
+        assertEquals(1, route.aimCount());
+        assertEquals(117, route.aims().get(0).x(), EPS);
+        assertEquals(50, route.aims().get(0).y(), EPS);
+        assertNoBumps(route, balls);
+    }
+
+    @Test
+    public void aChainThatGrazesABallWithASideBumperIsRejected() {
+        // Straight at T, G sits 6 in off the line: past the opening (4.975), inside the side bumper (8.06).
+        Pose start = new Pose(110, 20, Math.PI / 2);
+        FloorBall t = ball(110, 60);
+        FloorBall g = ball(116, 40);
+        BallCurve alone = BallPicker.check(start, balls(t), balls(t), Alliance.BLUE, 4);
+        assertTrue(alone.cost() < Double.POSITIVE_INFINITY);
+        assertEquals(Double.POSITIVE_INFINITY, BallPicker.check(start, balls(t), balls(t, g), Alliance.BLUE, 4).cost(),
+                0);
+        BallCurve route = BallPicker.route(start, balls(t, g), Alliance.BLUE, 4);
+        assertFalse(route.isEmpty());
+        assertNoBumps(route, balls(t, g));
+    }
+
+    @Test
+    public void coverageRespectsMaxBalls() {
+        // A tight column: aiming at ball 2 would sweep ball 3 too (the front reaches RUN_PAST_IN + 9.7 past the
+        // aim), so with room for 2 the plan must take exactly 2 and touch nothing else.
+        Pose start = new Pose(105, 20, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(106, 36), ball(104, 46), ball(106, 56), ball(104, 66));
+        BallCurve two = BallPicker.route(start, balls, Alliance.BLUE, 2);
+        assertEquals(2, two.covered().size());
+        assertNoBumps(two, balls);
+        assertEquals(sweptCount(two, balls), two.covered().size());
+        BallCurve four = BallPicker.route(start, balls, Alliance.BLUE, 4);
+        assertEquals(4, four.covered().size());
+    }
+
+    /** Walk the planned samples: no ball enters the footprint before it is in the intake; covered() is complete. */
+    private static void assertNoBumps(BallCurve curve, List<FloorBall> balls) {
+        boolean[] taken = new boolean[balls.size()];
+        for (Pose p : curve.samples()) {
+            double tx = Math.cos(p.heading());
+            double ty = Math.sin(p.heading());
+            for (int i = 0; i < balls.size(); i++) {
+                if (taken[i]) {
+                    continue;
+                }
+                int c = BallPicker.coverage(p.x(), p.y(), tx, ty, balls.get(i).x, balls.get(i).y);
+                assertTrue(String.format(Locale.US, "ball (%.1f, %.1f) bumped at (%.1f, %.1f)", balls.get(i).x,
+                        balls.get(i).y, p.x(), p.y()), c != BallPicker.HIT);
+                taken[i] = c == BallPicker.COVERED;
+            }
+        }
+        int n = 0;
+        for (boolean b : taken) {
+            n += b ? 1 : 0;
+        }
+        assertEquals("covered() vs the samples", n, curve.covered().size());
+    }
+
+    private static int sweptCount(BallCurve curve, List<FloorBall> balls) {
+        int n = 0;
+        for (FloorBall b : balls) {
+            for (Pose p : curve.samples()) {
+                if (BallPicker.coverage(p.x(), p.y(), Math.cos(p.heading()), Math.sin(p.heading()), b.x, b.y)
+                        == BallPicker.COVERED) {
+                    n++;
+                    break;
+                }
+            }
+        }
+        return n;
+    }
+
+    /** Total |heading change| along the samples, degrees. */
+    private static double turning(BallCurve curve) {
+        double sum = 0;
+        List<Pose> s = curve.samples();
+        for (int i = 1; i < s.size(); i++) {
+            sum += angleDeg(s.get(i).heading(), s.get(i - 1).heading());
+        }
+        return sum;
+    }
+
+    /** Smallest (opening half-width - |lateral|) of any covered ball at the sample where it is most centred. */
+    private static double worstMargin(BallCurve curve, List<FloorBall> balls) {
+        double half = BallPicker.INTAKE_WIDTH_IN / 2 - BallGeometry.BALL_RADIUS_IN + BallPicker.EDGE_GRAB_IN;
+        double worst = Double.MAX_VALUE;
+        for (FloorBall b : balls) {
+            double best = -Double.MAX_VALUE;
+            for (Pose p : curve.samples()) {
+                double tx = Math.cos(p.heading());
+                double ty = Math.sin(p.heading());
+                double f = (b.x - p.x()) * tx + (b.y - p.y()) * ty;
+                double l = -(b.x - p.x()) * ty + (b.y - p.y()) * tx;
+                if (f >= 0 && f <= Field.ROBOT_FRONT_IN) {
+                    best = Math.max(best, half - Math.abs(l));
+                }
+            }
+            worst = Math.min(worst, best);
+        }
+        return worst;
+    }
+
+    @Test
+    public void planningEightCandidatesForFourBallsIsFast() {
+        // Open blue floor: all 8 balls survive the pre-filter and many 4-ball orders are safe. Timed twice: as planned
+        // (the bound prunes), and with the bound off - every order of 4 is walked, the worst this geometry can cost.
+        // The unpruned answer must be the same.
+        Pose start = new Pose(110, 25, Math.toRadians(90));
+        List<FloorBall> open = balls(ball(105, 40), ball(115, 40), ball(105, 55), ball(115, 55), ball(110, 70),
+                ball(120, 70), ball(104, 85), ball(122, 50));
+        assertEquals(8, BallPicker.candidates(start, open).size());
+        long first = 0;
+        long worstPruned = 0;
+        long worstUnpruned = 0;
+        BallCurve pruned = null;
+        BallCurve unpruned = null;
+        for (int i = 0; i < 40; i++) {
+            BallPicker.boundPruning = true;
+            long t0 = System.nanoTime();
+            // samples() too: FloorCommands.plan builds them for telemetry.
+            pruned = BallPicker.route(start, open, Alliance.BLUE, 4);
+            pruned.samples();
+            long t1 = System.nanoTime();
+            BallPicker.boundPruning = false;
+            unpruned = BallPicker.route(start, open, Alliance.BLUE, 4);
+            unpruned.samples();
+            long t2 = System.nanoTime();
+            if (i == 0) {
+                first = t1 - t0;
+            }
+            if (i >= 10) {
+                worstPruned = Math.max(worstPruned, t1 - t0);
+                worstUnpruned = Math.max(worstUnpruned, t2 - t1);
+            }
+        }
+        BallPicker.boundPruning = true;
+        assertEquals(4, pruned.covered().size());
+        assertEquals(pruned.cost(), unpruned.cost(), 1e-9);
+        assertEquals(pruned.aimCount(), unpruned.aimCount());
+        for (int i = 0; i < pruned.aimCount(); i++) {
+            assertEquals(pruned.aims().get(i).x(), unpruned.aims().get(i).x(), EPS);
+            assertEquals(pruned.aims().get(i).y(), unpruned.aims().get(i).y(), EPS);
+        }
+        System.out.printf(Locale.US, "BallPicker: route() + samples(), 8 candidates x 4 balls: first call %.2f ms;"
+                + " warm worst %.2f ms pruned, %.2f ms with the bound off%n", first / 1e6, worstPruned / 1e6,
+                worstUnpruned / 1e6);
+        assertTrue("worst " + worstUnpruned / 1e6 + " ms", worstUnpruned < 50e6);
+    }
+
+    @Test
+    public void planningAFullAimListIsFast() {
+        // Ten balls spread up the open blue floor: 8 centre aims plus heading-line aims fill MAX_AIMS. Timed with
+        // the bound off (every sequence of up to 4 aims walked), and the answer must match the pruned one.
+        Pose start = new Pose(110, 22, Math.PI / 2);
+        List<FloorBall> balls = balls(ball(104, 40), ball(112, 42), ball(120, 48), ball(106, 58), ball(114, 60),
+                ball(108, 76), ball(118, 80), ball(104, 92), ball(112, 96), ball(122, 104));
+        assertEquals(BallPicker.MAX_AIMS, BallPicker.aims(start, balls).size());
+        long worstPruned = 0;
+        long worstUnpruned = 0;
+        BallCurve pruned = null;
+        BallCurve unpruned = null;
+        for (int i = 0; i < 30; i++) {
+            BallPicker.boundPruning = true;
+            long t0 = System.nanoTime();
+            pruned = BallPicker.route(start, balls, Alliance.BLUE, 4);
+            pruned.samples();
+            long t1 = System.nanoTime();
+            BallPicker.boundPruning = false;
+            unpruned = BallPicker.route(start, balls, Alliance.BLUE, 4);
+            unpruned.samples();
+            long t2 = System.nanoTime();
+            if (i >= 10) {
+                worstPruned = Math.max(worstPruned, t1 - t0);
+                worstUnpruned = Math.max(worstUnpruned, t2 - t1);
+            }
+        }
+        BallPicker.boundPruning = true;
+        // The cap fills with centres and heading-line aims here, so no midpoint is offered: 3 balls is the best.
+        assertEquals(3, pruned.covered().size());
+        assertEquals(unpruned.covered().size(), pruned.covered().size());
+        assertEquals(pruned.cost(), unpruned.cost(), 1e-9);
+        assertNoBumps(pruned, balls);
+        System.out.printf(Locale.US, "BallPicker: route() + samples(), %d aims x 4 balls: warm worst"
+                + " %.2f ms pruned, %.2f ms with the bound off; plan %d aim(s)%n", BallPicker.MAX_AIMS,
+                worstPruned / 1e6, worstUnpruned / 1e6, pruned.aimCount());
+        assertTrue("worst " + worstUnpruned / 1e6 + " ms", worstUnpruned < 30e6);
     }
 }

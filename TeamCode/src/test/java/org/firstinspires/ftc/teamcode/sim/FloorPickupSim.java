@@ -21,33 +21,67 @@ import java.util.function.BiConsumer;
 import dev.nextftc.robot.opmode.NextOpMode;
 
 /**
- * Test-only blue auto: FloorCommands.pickUp(robot, 4) from Pedro (110, 30, 0 deg) with a FakeBallFinder that returns
- * only the balls the camera view would show (FakeBallFinder.cameraView). FloorCommands' statics are reloaded per run, so the planned route reaches the test
- * through OpMode.blackboard (ROUTE_KEY, a double[][] of x, y, heading) when pickUp ends.
+ * Test-only blue auto: FloorCommands.pickUp(robot, 4) from START with a FakeBallFinder holding BALLS. This one keeps
+ * the camera-view filter on (FakeBallFinder.cameraView); {@link TurnFirst} starts facing away from its balls.
+ * FloorCommands' statics are reloaded per run, so the plan reaches the test through OpMode.blackboard when pickUp
+ * ends: ROUTE_KEY = the aim points in order (double[][] of x, y, heading), COVERED_KEY = the balls the plan sweeps
+ * (x, y), END_KEY = the curve's run-past end P(n+1) (x, y, heading),
+ * POINTS_KEY = the sampled curve (double[][] of x, y, heading; the first heading is the drive's start heading).
  */
-public final class FloorPickupSim extends NextOpModeSim {
+public class FloorPickupSim extends NextOpModeSim {
 
     public static final String ROUTE_KEY = "biobuzz.sim.floor.route";
-    public static final double START_X = 110;
-    public static final double START_Y = 30;
-    public static final double START_HEADING = 0;
+    public static final String END_KEY = "biobuzz.sim.floor.end";
+    public static final String POINTS_KEY = "biobuzz.sim.floor.points";
+    public static final String COVERED_KEY = "biobuzz.sim.floor.covered";
+    /** x, y, heading (rad). */
+    public static final double[] START = {110, 30, Math.PI / 2};
+    /** Three blue-half balls in the camera view from START, one on red's half (never in view here). */
+    public static final double[][] BALLS = {{108, 50}, {113, 68}, {109, 86}, {60, 30}};
+
+    /**
+     * Facing up the field with both balls off to the right, 86 and 76 deg off the heading (more than
+     * BallPicker.START_TURN_DEG): the plan turns in place first. The view filter is off here: no ball inside the
+     * camera's +-27 deg can be 45 deg off the heading, so a real look never needs the start turn.
+     */
+    public static final class TurnFirst extends FloorPickupSim {
+        public static final double[] START = {95, 30, Math.PI / 2};
+        public static final double[][] BALLS = {{108, 31}, {120, 34}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, false);
+        }
+    }
+
+    /**
+     * The user's case: four balls in a loose column straight ahead, 3.5-4 in either side of the heading line, all in
+     * the camera view. One near-straight pass should sweep them all.
+     */
+    public static final class Column extends FloorPickupSim {
+        public static final double[] START = {110, 30, Math.PI / 2};
+        public static final double[][] BALLS = {{106.5, 47}, {113.8, 56}, {106.2, 66}, {113.5, 77}, {60, 30}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, true);
+        }
+    }
 
     @Override
     protected NextOpMode create(Robot robot) {
-        return new Auto(robot);
+        return new Auto(robot, START, BALLS, true);
     }
 
     private static final class Auto extends MainAuto {
 
-        Auto(Robot robot) {
-            super(robot, Alliance.BLUE, new Pose(START_X, START_Y, START_HEADING));
+        Auto(Robot robot, double[] start, double[][] balls, boolean cameraView) {
+            super(robot, Alliance.BLUE, new Pose(start[0], start[1], start[2]));
             FakeBallFinder finder = new FakeBallFinder();
-            finder.cameraView = true;
-            // Three blue-half balls in the camera view from the start pose, one on red's half (never in view here).
-            finder.balls.add(new FloorBall(126, 26));
-            finder.balls.add(new FloorBall(133, 34));
-            finder.balls.add(new FloorBall(128, 36));
-            finder.balls.add(new FloorBall(60, 30));
+            finder.cameraView = cameraView;
+            for (double[] b : balls) {
+                finder.balls.add(new FloorBall(b[0], b[1]));
+            }
             robot.useBalls(finder);
         }
 
@@ -55,7 +89,7 @@ public final class FloorPickupSim extends NextOpModeSim {
         protected Command routine() {
             return sequential(
                     FloorCommands.pickUp(robot, 4),
-                    Commands.instant(Auto::reportRoute),
+                    Commands.instant(Auto::reportPlan),
                     Commands.instant(() -> mark(StepMarks.ROUTINE_END, StepMarks.END)));
         }
 
@@ -67,13 +101,28 @@ public final class FloorPickupSim extends NextOpModeSim {
             }
         }
 
-        private static void reportRoute() {
-            List<Pose> route = FloorCommands.lastRoute();
-            double[][] out = new double[route.size()][];
-            for (int i = 0; i < out.length; i++) {
-                out[i] = new double[] {route.get(i).x(), route.get(i).y(), route.get(i).heading()};
+        private static void reportPlan() {
+            OpMode.blackboard.put(ROUTE_KEY, toArray(FloorCommands.lastRoute()));
+            List<FloorBall> covered = FloorCommands.lastCovered();
+            double[][] taken = new double[covered.size()][];
+            for (int i = 0; i < taken.length; i++) {
+                taken[i] = new double[] {covered.get(i).x, covered.get(i).y};
             }
-            OpMode.blackboard.put(ROUTE_KEY, out);
+            OpMode.blackboard.put(COVERED_KEY, taken);
+            List<Pose> points = FloorCommands.lastPathPoints();
+            OpMode.blackboard.put(POINTS_KEY, toArray(points));
+            if (!points.isEmpty()) {
+                Pose end = points.get(points.size() - 1);
+                OpMode.blackboard.put(END_KEY, new double[] {end.x(), end.y(), end.heading()});
+            }
+        }
+
+        private static double[][] toArray(List<Pose> poses) {
+            double[][] out = new double[poses.size()][];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = new double[] {poses.get(i).x(), poses.get(i).y(), poses.get(i).heading()};
+            }
+            return out;
         }
     }
 }

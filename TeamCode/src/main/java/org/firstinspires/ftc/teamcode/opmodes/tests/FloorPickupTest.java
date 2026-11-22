@@ -7,9 +7,11 @@ import com.pedropathing.math.Pose;
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.commands.FloorCommands;
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.shooter.Turret;
 import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
+import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
@@ -28,10 +30,11 @@ import dev.nextftc.robot.opmode.NextTeleop;
  * (PRACTICE_X, PRACTICE_Y, PRACTICE_HEADING_DEG), far from every virtual wall and the hive frame, so balls laid out
  * on the tiles in front of it plan a route. Put balls 15-50 in in front of the robot.
  * <p>
- * Gamepad 1, after PLAY: A = run FloorCommands.pickUp(robot, MAX_BALLS) (wait still, look, plan, turn + drive + intake
- * per ball). B = stop it (holds where it is, intake off). Y = reset the pose to the practice pose (carry the robot back
- * to its starting spot first). In INIT and between runs the planned route is drawn live (a look per loop, so the
- * loop is slow while idle). Nothing else moves: the turret holds at center and the flywheel is off.
+ * Gamepad 1, after PLAY: A = run FloorCommands.pickUp(robot, MAX_BALLS) (wait still, look, plan, one smooth intaking
+ * drive sweeping the balls into the intake). B = stop it (holds where it is, intake off). Y = reset the pose to the
+ * practice pose (carry the robot back to its starting spot first). In INIT and between runs the planned curve is drawn
+ * live (a look per loop, so the loop is slow while idle). Nothing else moves: the turret holds at center and the
+ * flywheel is off.
  */
 @Configurable
 @NextTeleop(name = "Floor Pickup Test", group = "test")
@@ -44,8 +47,14 @@ public class FloorPickupTest extends NextOpMode {
     /** Balls per run (the hopper's free room on the real robot). */
     public static int MAX_BALLS = 4;
 
+    /** Seen balls the plan does not take. */
     private static final String BALL_COLOR = "#FFEB3B";
-    private static final String ROUTE_COLOR = "#4CAF50";
+    /** Balls the plan sweeps into the intake. */
+    private static final String COVERED_COLOR = "#4CAF50";
+    private static final String ROUTE_COLOR = "#2196F3";
+    /** The intake opening's edges along the curve. */
+    private static final String SWATH_COLOR = "#90CAF9";
+    private static final int DRAW_EVERY = 4;
     private static final double BALL_DRAW_RADIUS_IN = 1.4;
 
     private final Robot robot;
@@ -55,7 +64,8 @@ public class FloorPickupTest extends NextOpMode {
     private long runEndMs;
     private boolean wasRunning;
     private List<FloorBall> previewSeen = Collections.emptyList();
-    private List<Pose> previewRoute = Collections.emptyList();
+    private BallCurve previewCurve = BallCurve.EMPTY;
+    private double previewPlanMs;
 
     public FloorPickupTest(Robot robot) {
         super(robot, BulkReadHook.INSTANCE, robot.initCheck());
@@ -134,7 +144,43 @@ public class FloorPickupTest extends NextOpMode {
         Pose pose = robot.pose();
         BallFinder finder = robot.balls();
         previewSeen = finder.look(pose);
-        previewRoute = BallPicker.route(pose, previewSeen, robot.alliance(), MAX_BALLS);
+        long t0 = System.nanoTime();
+        previewCurve = BallPicker.route(pose, previewSeen, robot.alliance(), MAX_BALLS);
+        previewCurve.samples();
+        previewPlanMs = (System.nanoTime() - t0) / 1e6;
+    }
+
+    /**
+     * Seen balls (yellow), the ones the plan takes (green, over them), the curve (blue) and the intake opening's edges
+     * at the front bumper along it (light blue). Every DRAW_EVERY-th sample and the end: a few dozen lines a frame.
+     */
+    static void drawPlan(List<FloorBall> seen, List<FloorBall> covered, List<Pose> curve) {
+        for (FloorBall ball : seen) {
+            FieldDrawing.circle(ball.x, ball.y, BALL_DRAW_RADIUS_IN, BALL_COLOR);
+        }
+        for (FloorBall ball : covered) {
+            FieldDrawing.circle(ball.x, ball.y, BALL_DRAW_RADIUS_IN, COVERED_COLOR);
+        }
+        double half = BallPicker.INTAKE_WIDTH_IN / 2;
+        for (int i = 0; i + 1 < curve.size(); i += DRAW_EVERY) {
+            int j = Math.min(i + DRAW_EVERY, curve.size() - 1);
+            Pose a = curve.get(i);
+            Pose b = curve.get(j);
+            FieldDrawing.line(a.x(), a.y(), b.x(), b.y(), ROUTE_COLOR);
+            for (int side = -1; side <= 1; side += 2) {
+                FieldDrawing.line(edgeX(a, side * half), edgeY(a, side * half), edgeX(b, side * half),
+                        edgeY(b, side * half), SWATH_COLOR);
+            }
+        }
+    }
+
+    /** The point at the front bumper, `left` in to the left of the centre line, for a robot at p. */
+    private static double edgeX(Pose p, double left) {
+        return p.x() + Field.ROBOT_FRONT_IN * Math.cos(p.heading()) - left * Math.sin(p.heading());
+    }
+
+    private static double edgeY(Pose p, double left) {
+        return p.y() + Field.ROBOT_FRONT_IN * Math.sin(p.heading()) + left * Math.cos(p.heading());
     }
 
     private void show() {
@@ -150,16 +196,20 @@ public class FloorPickupTest extends NextOpMode {
         }
         if (run != null) {
             long end = running ? System.currentTimeMillis() : runEndMs;
-            tele.add("last run", String.format(Locale.US, "%.1f s, saw %d, planned %d",
-                    (end - runStartMs) / 1000.0, FloorCommands.lastSeen().size(), FloorCommands.lastRoute().size()));
+            tele.add("last run", String.format(Locale.US, "%.1f s, saw %d, takes %d with %d aim(s), planned in"
+                    + " %.1f ms", (end - runStartMs) / 1000.0, FloorCommands.lastSeen().size(),
+                    FloorCommands.lastCovered().size(), FloorCommands.lastRoute().size(), FloorCommands.lastPlanMs()));
             int i = 0;
             for (Pose target : FloorCommands.lastRoute()) {
-                tele.detail("target " + (i++), String.format(Locale.US, "%.1f, %.1f, %.0f deg",
+                tele.detail("aim " + (i++), String.format(Locale.US, "%.1f, %.1f, %.0f deg",
                         target.x(), target.y(), Math.toDegrees(target.heading())));
             }
         }
         if (!running) {
-            tele.add("preview", "saw " + previewSeen.size() + ", route " + previewRoute.size());
+            tele.add("preview", "saw " + previewSeen.size() + ", takes " + previewCurve.covered().size()
+                    + " with " + previewCurve.aimCount() + " aim(s)"
+                    + (previewCurve.startTurn() ? " (turn first)" : "")
+                    + String.format(Locale.US, ", plan %.1f ms", previewPlanMs));
             if (finder instanceof LimelightBallFinder) {
                 int i = 0;
                 for (String line : ((LimelightBallFinder) finder).lastDetections()) {
@@ -170,18 +220,9 @@ public class FloorPickupTest extends NextOpMode {
         tele.add("pose", String.format(Locale.US, "%.1f, %.1f, %.1f deg",
                 pose.x(), pose.y(), Math.toDegrees(pose.heading())));
 
-        List<FloorBall> balls = running ? FloorCommands.lastSeen() : previewSeen;
-        List<Pose> route = running ? FloorCommands.lastRoute() : previewRoute;
-        for (FloorBall ball : balls) {
-            FieldDrawing.circle(ball.x, ball.y, BALL_DRAW_RADIUS_IN, BALL_COLOR);
-        }
-        double x = pose.x();
-        double y = pose.y();
-        for (Pose target : route) {
-            FieldDrawing.line(x, y, target.x(), target.y(), ROUTE_COLOR);
-            x = target.x();
-            y = target.y();
-        }
+        drawPlan(running ? FloorCommands.lastSeen() : previewSeen,
+                running ? FloorCommands.lastCovered() : previewCurve.covered(),
+                running ? FloorCommands.lastPathPoints() : previewCurve.samples());
         FieldDrawing.robot(pose);
         tele.endFrame();
     }

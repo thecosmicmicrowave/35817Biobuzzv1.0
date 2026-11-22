@@ -14,9 +14,10 @@ import java.util.Locale;
 
 /**
  * The Limelight 3A on the chassis running a pollen detector (pipeline PIPELINE, class BALL_CLASS). look() reads up
- * to FRAMES new results (at most LOOK_TIMEOUT_MS; the robot should be still), places every confident pollen on the
- * field with BallGeometry and merges repeats. Opened by autos only; a missing or failing device gives a no-camera
- * finder instead.
+ * to FRAMES new results (at most LOOK_TIMEOUT_MS; the robot should be still), fuses the confident pollen boxes across
+ * frames in camera angles (DetectionFuser: one ball per track, tracks seen in under MIN_SEEN_FRACTION of the frames
+ * dropped), then places each ball on the field with BallGeometry. Opened by autos only; a missing or failing device
+ * gives a no-camera finder instead.
  */
 @Configurable
 public final class LimelightBallFinder implements BallFinder {
@@ -30,6 +31,12 @@ public final class LimelightBallFinder implements BallFinder {
     public static double LOOK_TIMEOUT_MS = 300;
     /** Results older than this are skipped. */
     public static double MAX_STALENESS_MS = 100;
+    /** A box within this many degrees of a ball's mean angle in the next frame is the same ball. */
+    public static double MATCH_DEG = 2.0;
+    /** A ball must show in at least this share of the frames read (0.6 of 5 = 3) or it is a false detection. */
+    public static double MIN_SEEN_FRACTION = 0.6;
+    /** A look that read fewer frames than this (timeout) sees no balls: too few to tell a ball from a flicker. */
+    public static int MIN_FRAMES = 3;
 
     private static final long POLL_SLEEP_MS = 5;
 
@@ -65,6 +72,8 @@ public final class LimelightBallFinder implements BallFinder {
             lastDetections = lines;
             return balls;
         }
+        List<List<double[]>> boxes = new ArrayList<>();
+        int detections = 0;
         long deadline = System.nanoTime() + (long) (LOOK_TIMEOUT_MS * 1e6);
         double lastStamp = Double.NaN;
         int frames = 0;
@@ -84,6 +93,8 @@ public final class LimelightBallFinder implements BallFinder {
                     continue;
                 }
                 frames++;
+                List<double[]> frame = new ArrayList<>();
+                boxes.add(frame);
                 if (!result.isValid()) {
                     continue;
                 }
@@ -91,20 +102,39 @@ public final class LimelightBallFinder implements BallFinder {
                     if (!BALL_CLASS.equals(d.getClassName()) || d.getConfidence() < MIN_CONFIDENCE) {
                         continue;
                     }
-                    FloorBall ball = BallGeometry.toField(d.getTargetXDegrees(), d.getTargetYDegrees(), robotPose);
-                    lines.add(String.format(Locale.US, "tx %.1f  ty %.1f  conf %.2f  -> %s", d.getTargetXDegrees(),
-                            d.getTargetYDegrees(), d.getConfidence(), ball == null ? "off the floor / too far"
-                                    : String.format(Locale.US, "(%.1f, %.1f)", ball.x, ball.y)));
-                    if (ball != null) {
-                        balls.add(ball);
-                    }
+                    frame.add(new double[] {d.getTargetXDegrees(), d.getTargetYDegrees()});
+                    detections++;
                 }
             }
         } catch (RuntimeException | LinkageError e) {
             lines.add("Limelight read failed: " + e);
         }
+        List<double[]> fused = fuseFrames(boxes);
+        lines.add(0, String.format(Locale.US, "%d frames, %d boxes -> %d balls%s", boxes.size(), detections,
+                fused.size(), boxes.size() < MIN_FRAMES
+                        ? String.format(Locale.US, " (too few frames: need %d)", MIN_FRAMES) : ""));
+        for (double[] angle : fused) {
+            FloorBall ball = BallGeometry.toField(angle[0], angle[1], robotPose);
+            lines.add(String.format(Locale.US, "tx %.1f  ty %.1f  seen %d/%d  -> %s", angle[0], angle[1],
+                    (int) angle[2], boxes.size(),
+                    ball == null ? "off the floor / too far" : String.format(Locale.US, "(%.1f, %.1f)", ball.x, ball.y)));
+            if (ball != null) {
+                balls.add(ball);
+            }
+        }
         lastDetections = lines;
-        return BallPicker.merge(balls);
+        return balls;
+    }
+
+    /**
+     * Balls ({tx, ty, hits}) from these frames: none if fewer than MIN_FRAMES were read (one or two frames cannot
+     * tell a ball from a one-frame false positive), else DetectionFuser with MIN_SEEN_FRACTION of the frames.
+     */
+    static List<double[]> fuseFrames(List<List<double[]>> boxes) {
+        if (boxes.size() < MIN_FRAMES) {
+            return new ArrayList<>();
+        }
+        return DetectionFuser.fuse(boxes, MATCH_DEG, DetectionFuser.minHits(boxes.size(), MIN_SEEN_FRACTION));
     }
 
     /** What the last look saw, one line per pollen detection. */
