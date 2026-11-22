@@ -9,62 +9,70 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * A planned floor-pickup curve: P0 = the robot, P1..Pn = aim points in order (see BallPicker), P(n+1) = the
- * run-past end. Between each pair a cubic Bezier with control points Pi + Ti * h * L and P(i+1) - T(i+1) * h * L
- * (Ti unit tangents, L the chord, h the handle). Plain geometry, no Pedro: the planner and the drawing use it,
+ * A planned floor-pickup curve: P0 = the robot, P1..Pn = aim points in order (see BallPicker). Between each pair a
+ * cubic Bezier with control points Pi + Ti * h * L and P(i+1) - T(i+1) * h * L (Ti unit tangents, L the chord, h the
+ * handle). The run ends where the planner says: part-way along the last aim's Bezier (cut, the u where it stops), or
+ * a short straight extension past Pn along its tangent. Plain geometry, no Pedro: the planner and the drawing use it,
  * FloorCommands turns it into a Pedro path. Immutable.
  */
 public final class BallCurve {
 
     /** No balls: nothing to drive. */
     public static final BallCurve EMPTY = new BallCurve(new double[0], new double[0], new double[0], new double[0],
-            0, false, 0, Double.POSITIVE_INFINITY, Collections.<FloorBall>emptyList());
+            0, 1, 0, false, 0, Double.POSITIVE_INFINITY, Collections.<FloorBall>emptyList());
 
+    /** P0..Pn, then the extension end if there is one. */
     private final double[] px;
     private final double[] py;
     private final double[] tx;
     private final double[] ty;
+    private final int aimCount;
+    /** The last aim's Bezier is driven only to this u (1 = all of it). */
+    private final double cut;
     private final double handle;
     private final boolean startTurn;
     private final double robotHeading;
     private final double cost;
     private final List<FloorBall> covered;
-    private List<Pose> balls;
+    private List<Pose> aims;
     private List<Pose> samples;
 
     /**
-     * Points P0..P(n+1) and their unit tangents. startTurn: the robot turns in place at P0 from robotHeading to the
-     * tangent at P0 first. cost: the planner's score (curve length + turn cost), +inf if unsafe or unscored.
-     * covered: the balls the curve sweeps into the intake.
+     * Points P0..Pn (plus the extension end, tangent = Tn, if the run goes past Pn) and their unit tangents.
+     * aimCount = n. cut: the u on the last aim's Bezier where the run stops (1 = at Pn or beyond). startTurn: the
+     * robot turns in place at P0 from robotHeading to the tangent at P0 first. cost: the planner's score, +inf if
+     * unsafe or unscored. covered: the balls the curve sweeps into the intake.
      */
-    BallCurve(double[] px, double[] py, double[] tx, double[] ty, double handle, boolean startTurn,
-              double robotHeading, double cost, List<FloorBall> covered) {
-        this.covered = Collections.unmodifiableList(new ArrayList<>(covered));
+    BallCurve(double[] px, double[] py, double[] tx, double[] ty, int aimCount, double cut, double handle,
+              boolean startTurn, double robotHeading, double cost, List<FloorBall> covered) {
         this.px = px;
         this.py = py;
         this.tx = tx;
         this.ty = ty;
+        this.aimCount = aimCount;
+        this.cut = cut;
         this.handle = handle;
         this.startTurn = startTurn;
         this.robotHeading = robotHeading;
         this.cost = cost;
+        this.covered = Collections.unmodifiableList(new ArrayList<>(covered));
     }
 
     public boolean isEmpty() {
-        return px.length < 3;
+        return aimCount == 0;
     }
 
-    /** The balls this curve sweeps into the intake, in the order it takes them (empty if unchecked). */
+    /** The balls this curve sweeps into the intake (empty if unchecked). */
     public List<FloorBall> covered() {
         return covered;
     }
 
     /** Aim points on the curve. */
     public int aimCount() {
-        return isEmpty() ? 0 : px.length - 2;
+        return aimCount;
     }
 
-    /** Bezier segments: one per ball plus the run past the last. */
+    /** Bezier segments: one per aim, plus the straight extension if the run goes past the last aim. */
     public int segmentCount() {
         return isEmpty() ? 0 : px.length - 1;
     }
@@ -89,29 +97,36 @@ public final class BallCurve {
         return pose(0);
     }
 
-    /** P(n+1), the run-past end, with the tangent heading there. */
+    /** Where the run ends, with the tangent heading there. */
     public Pose end() {
-        return pose(px.length - 1);
+        int seg = segmentCount() - 1;
+        double[] p = point(seg, 1);
+        return new Pose(p[0], p[1], heading(seg, 1));
     }
 
-    /** The aim points P1..Pn in order (ball centres or side-by-side pair midpoints), with the tangent heading. */
+    /** The aim points P1..Pn in order, with the tangent heading there. */
     public List<Pose> aims() {
-        if (balls == null) {
+        if (aims == null) {
             List<Pose> out = new ArrayList<>();
-            for (int i = 1; i < px.length - 1; i++) {
+            for (int i = 1; i <= aimCount; i++) {
                 out.add(pose(i));
             }
-            balls = Collections.unmodifiableList(out);
+            aims = Collections.unmodifiableList(out);
         }
-        return balls;
+        return aims;
     }
 
     private Pose pose(int i) {
         return new Pose(px[i], py[i], Math.atan2(ty[i], tx[i]));
     }
 
-    /** Segment seg's control points as x0, y0, x1, y1, x2, y2, x3, y3 (ends first and last). */
+    /** Segment seg's control points as x0, y0, x1, y1, x2, y2, x3, y3 (the last aim's cut to where the run stops). */
     public double[] controls(int seg) {
+        double[] c = fullControls(seg);
+        return seg == aimCount - 1 && cut < 1 ? split(c, cut) : c;
+    }
+
+    private double[] fullControls(int seg) {
         double l = Math.hypot(px[seg + 1] - px[seg], py[seg + 1] - py[seg]);
         double a = handle * l;
         return new double[] {
@@ -119,6 +134,27 @@ public final class BallCurve {
                 px[seg] + tx[seg] * a, py[seg] + ty[seg] * a,
                 px[seg + 1] - tx[seg + 1] * a, py[seg + 1] - ty[seg + 1] * a,
                 px[seg + 1], py[seg + 1]};
+    }
+
+    /** The first part, u in [0, at], of a cubic Bezier, as its own cubic (de Casteljau). */
+    static double[] split(double[] c, double at) {
+        double[] out = new double[8];
+        for (int k = 0; k < 2; k++) {
+            double p0 = c[k];
+            double p1 = c[2 + k];
+            double p2 = c[4 + k];
+            double p3 = c[6 + k];
+            double a = p0 + (p1 - p0) * at;
+            double b = p1 + (p2 - p1) * at;
+            double cc = p2 + (p3 - p2) * at;
+            double d = a + (b - a) * at;
+            double e = b + (cc - b) * at;
+            out[k] = p0;
+            out[2 + k] = a;
+            out[4 + k] = d;
+            out[6 + k] = d + (e - d) * at;
+        }
+        return out;
     }
 
     /** The point on segment seg at u in [0, 1], as {x, y}. */
@@ -159,7 +195,7 @@ public final class BallCurve {
         return Math.abs(d[0] * dd[1] - d[1] * dd[0]) / (speed * speed * speed);
     }
 
-    /** Points along the whole curve, at most BallPicker.SAMPLE_IN apart, heading = the tangent (for drawing). */
+    /** Points along the whole run, at most BallPicker.SAMPLE_IN apart, heading = the tangent (for drawing). */
     public List<Pose> samples() {
         if (samples == null) {
             List<Pose> out = new ArrayList<>();
@@ -200,7 +236,7 @@ public final class BallCurve {
         for (FloorBall b : covered) {
             rc.add(new FloorBall(Field.SIZE_IN - b.x, Field.SIZE_IN - b.y));
         }
-        return new BallCurve(rx, ry, rtx, rty, handle, startTurn, robotHeading + Math.PI, cost, rc);
+        return new BallCurve(rx, ry, rtx, rty, aimCount, cut, handle, startTurn, robotHeading + Math.PI, cost, rc);
     }
 
     /** Uniform-u steps that keep samples at most stepIn apart: |B'| <= 3 * the longest control-polygon edge. */

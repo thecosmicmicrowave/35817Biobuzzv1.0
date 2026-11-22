@@ -26,7 +26,8 @@ public final class LimelightBallFinder implements BallFinder {
     public static int PIPELINE = 0;
     /** Hive Vision v2.0.0 labels.txt: yellow_pollen, red_nectar, blue_nectar. */
     public static String BALL_CLASS = "yellow_pollen";
-    public static double MIN_CONFIDENCE = 0.5;
+    /** Detector confidence cutoff (Hive Vision suggests 0.30-0.40 on the dashboard; far balls score low). */
+    public static double MIN_CONFIDENCE = 0.35;
     public static int FRAMES = 5;
     public static double LOOK_TIMEOUT_MS = 300;
     /** Results older than this are skipped. */
@@ -34,9 +35,29 @@ public final class LimelightBallFinder implements BallFinder {
     /** A box within this many degrees of a ball's mean angle in the next frame is the same ball. */
     public static double MATCH_DEG = 2.0;
     /** A ball must show in at least this share of the frames read (0.6 of 5 = 3) or it is a false detection. */
-    public static double MIN_SEEN_FRACTION = 0.6;
+    public static double MIN_SEEN_FRACTION = 0.4;
+    /** A frame may be up to this much older than the time since look() began and still count as captured after it. */
+    public static double FRESH_SLACK_MS = 10;
     /** A look that read fewer frames than this (timeout) sees no balls: too few to tell a ball from a flicker. */
     public static int MIN_FRAMES = 3;
+
+    /**
+     * How long ago the camera captured this result, ms. SDK 12.0 LLResult.getStaleness() counts from when the Control
+     * Hub received and parsed it, so the capture, targeting and parse latencies the result reports are added.
+     */
+    private static double captureAgeMs(LLResult result) {
+        return result.getStaleness() + result.getCaptureLatency() + result.getTargetingLatency()
+                + result.getParseLatency();
+    }
+
+    /**
+     * A result captured this long ago (ms), this long (ms) after look() began, was captured after the look began
+     * (within FRESH_SLACK_MS) and is no older than MAX_STALENESS_MS. Older frames may be from before the robot
+     * settled.
+     */
+    static boolean fresh(double stalenessMs, double elapsedMs) {
+        return stalenessMs <= MAX_STALENESS_MS && stalenessMs <= elapsedMs + FRESH_SLACK_MS;
+    }
 
     private static final long POLL_SLEEP_MS = 5;
 
@@ -74,14 +95,15 @@ public final class LimelightBallFinder implements BallFinder {
         }
         List<List<double[]>> boxes = new ArrayList<>();
         int detections = 0;
-        long deadline = System.nanoTime() + (long) (LOOK_TIMEOUT_MS * 1e6);
+        long began = System.nanoTime();
+        long deadline = began + (long) (LOOK_TIMEOUT_MS * 1e6);
         double lastStamp = Double.NaN;
         int frames = 0;
         try {
             while (frames < Math.max(1, FRAMES) && System.nanoTime() < deadline
                     && !Thread.currentThread().isInterrupted()) {
                 LLResult result = limelight.getLatestResult();
-                if (result == null || result.getStaleness() > MAX_STALENESS_MS
+                if (result == null || !fresh(captureAgeMs(result), (System.nanoTime() - began) / 1e6)
                         || result.getTimestamp() == lastStamp) {
                     sleep();
                     continue;
@@ -102,7 +124,7 @@ public final class LimelightBallFinder implements BallFinder {
                     if (!BALL_CLASS.equals(d.getClassName()) || d.getConfidence() < MIN_CONFIDENCE) {
                         continue;
                     }
-                    frame.add(new double[] {d.getTargetXDegrees(), d.getTargetYDegrees()});
+                    frame.add(new double[] {d.getTargetXDegrees(), d.getTargetYDegrees(), d.getConfidence()});
                     detections++;
                 }
             }
@@ -113,15 +135,23 @@ public final class LimelightBallFinder implements BallFinder {
         lines.add(0, String.format(Locale.US, "%d frames, %d boxes -> %d balls%s", boxes.size(), detections,
                 fused.size(), boxes.size() < MIN_FRAMES
                         ? String.format(Locale.US, " (too few frames: need %d)", MIN_FRAMES) : ""));
+        double farthest = -1;
         for (double[] angle : fused) {
             FloorBall ball = BallGeometry.toField(angle[0], angle[1], robotPose);
-            lines.add(String.format(Locale.US, "tx %.1f  ty %.1f  seen %d/%d  -> %s", angle[0], angle[1],
-                    (int) angle[2], boxes.size(),
-                    ball == null ? "off the floor / too far" : String.format(Locale.US, "(%.1f, %.1f)", ball.x, ball.y)));
+            String where = "off the floor / too far";
+            if (ball != null) {
+                double range = Math.hypot(ball.x - robotPose.x(), ball.y - robotPose.y());
+                farthest = Math.max(farthest, range);
+                where = String.format(Locale.US, "(%.1f, %.1f) %.0f in away", ball.x, ball.y, range);
+            }
+            lines.add(String.format(Locale.US, "tx %.1f  ty %.1f  seen %d/%d  conf %.2f  -> %s", angle[0], angle[1],
+                    (int) angle[2], boxes.size(), angle[3], where));
             if (ball != null) {
                 balls.add(ball);
             }
         }
+        lines.add(1, farthest < 0 ? "farthest ball: none" : String.format(Locale.US, "farthest ball: %.0f in",
+                farthest));
         lastDetections = lines;
         return balls;
     }

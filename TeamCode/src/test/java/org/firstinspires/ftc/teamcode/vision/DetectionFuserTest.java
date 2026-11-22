@@ -97,10 +97,40 @@ public class DetectionFuserTest {
         assertEquals(2, balls.size());
         double[] a = balls.get(0)[0] < 0 ? balls.get(0) : balls.get(1);
         double[] b = balls.get(0)[0] < 0 ? balls.get(1) : balls.get(0);
-        assertEquals(3, b.length);
+        assertEquals(4, b.length);
         assertEquals(5, a[2], EPS);
         assertEquals(3, b[2], EPS);
         assertEquals(6.0, b[0], 1e-9);
+    }
+
+    @Test
+    public void eachBallCarriesItsMeanConfidence() {
+        List<List<double[]>> frames = Arrays.asList(
+                frame(new double[] {1, 1, 0.4}), frame(new double[] {1.1, 1, 0.6}), frame(new double[] {0.9, 1, 0.5}));
+        List<double[]> balls = DetectionFuser.fuse(frames, 2.0, 2);
+        assertEquals(1, balls.size());
+        assertEquals(0.5, balls.get(0)[3], 1e-9);
+    }
+
+    @Test
+    public void theDefaultsKeepAFarBallSeenInTwoOfFiveFrames() {
+        assertEquals(0.35, LimelightBallFinder.MIN_CONFIDENCE, 1e-9);
+        assertEquals(2, DetectionFuser.minHits(5, LimelightBallFinder.MIN_SEEN_FRACTION));
+        List<List<double[]>> frames = Arrays.asList(frame(d(3, -1)), frame(), frame(d(3.2, -1.1)), frame(),
+                frame());
+        assertEquals(1, LimelightBallFinder.fuseFrames(frames).size());
+    }
+
+    @Test
+    public void onlyFramesCapturedAfterTheLookBeganAreUsed() {
+        // A result 5 ms old at the start of the look: captured before it (the slack is 10 ms) - fine.
+        assertTrue(LimelightBallFinder.fresh(5, 0));
+        // 50 ms old only 10 ms into the look: taken before the look began (maybe still turning).
+        assertTrue(!LimelightBallFinder.fresh(50, 10));
+        // 50 ms old 60 ms in: captured during the look.
+        assertTrue(LimelightBallFinder.fresh(50, 60));
+        // Never older than MAX_STALENESS_MS.
+        assertTrue(!LimelightBallFinder.fresh(150, 400));
     }
 
     @Test

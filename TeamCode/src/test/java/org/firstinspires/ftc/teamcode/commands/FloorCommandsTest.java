@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.Scheduler;
 import com.pedropathing.math.Pose;
+import com.pedropathing.math.Velocity;
 import com.pedropathing.paths.CompoundPath;
 import com.pedropathing.paths.Path;
 import com.pedropathing.paths.Piecewise;
@@ -92,7 +93,10 @@ public class FloorCommandsTest {
         assertEquals(curve.samples(), FloorCommands.lastPathPoints());
         assertEquals(1, FloorCommands.lastCovered().size());
         assertEquals(122, FloorCommands.lastCovered().get(0).x, EPS);
-        assertTrue(FloorCommands.lastPathPoints().size() > 20);
+        // The run ends with the front bumper END_PAST_IN past the ball, 12 - 9.7 + 3 = 5.3 in on: samples 1 in apart.
+        assertTrue(FloorCommands.lastPathPoints().size() > 4);
+        assertEquals(122 - 9.7 + 3, FloorCommands.lastPathPoints().get(FloorCommands.lastPathPoints().size() - 1)
+                .x(), 0.5);
         assertTrue("plan ms " + FloorCommands.lastPlanMs(), FloorCommands.lastPlanMs() >= 0
                 && FloorCommands.lastPlanMs() < 1000);
     }
@@ -131,6 +135,32 @@ public class FloorCommandsTest {
         List<FloorBall> seen = finder.look(robot);
         assertEquals(1, seen.size());
         assertEquals(130, seen.get(0).x, EPS);
+    }
+
+    @Test
+    public void stoppedNeedsTheTurnRateLowToo() {
+        assertTrue(FloorCommands.stopped(new Velocity(0.5, 0, 0)));
+        assertTrue(FloorCommands.stopped(new Velocity(0, 0, Math.toRadians(3))));
+        assertFalse(FloorCommands.stopped(new Velocity(0, 0, Math.toRadians(30))));
+        assertFalse(FloorCommands.stopped(new Velocity(2, 0, 0)));
+    }
+
+    @Test
+    public void scanAndSettleDefaults() {
+        assertEquals(30, FloorCommands.SCAN_DEG, 1e-9);
+        assertEquals(5, FloorCommands.STOP_TURN_DEG_S, 1e-9);
+        assertEquals(150, FloorCommands.SETTLE_MS, 1e-9);
+    }
+
+    @Test
+    public void planRecordsWhyEachSeenBallIsNotTaken() {
+        FakeBallFinder finder = new FakeBallFinder();
+        finder.balls.add(new FloorBall(110, 50));
+        finder.balls.add(new FloorBall(40, 50));
+        FloorCommands.plan(new Pose(110, 20, Math.PI / 2), finder, Alliance.BLUE, 4);
+        assertEquals(2, FloorCommands.lastReasons().size());
+        assertEquals("", FloorCommands.lastReasons().get(0));
+        assertEquals(BallPicker.WHY_OTHER_HALF, FloorCommands.lastReasons().get(1));
     }
 
     @Test

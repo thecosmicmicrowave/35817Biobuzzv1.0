@@ -39,9 +39,23 @@ public final class FloorCommands {
     /** Before planning, turn in place this far each way and look again if the start heading did not show enough. */
     public static boolean SCAN_ENABLED = true;
     /** Scan turn each way, degrees. */
-    public static double SCAN_DEG = 20;
+    public static double SCAN_DEG = 30;
     /** Balls from different looks closer than this are the same ball (two balls are at least 2.8 in apart). */
     public static double SCAN_MERGE_IN = 4;
+    /** ...and turning slower than this (deg/s): a look while still rotating places balls at the wrong angle. */
+    public static double STOP_TURN_DEG_S = 5;
+    /** After each scan turn has settled, wait this long more before the look (the camera's frames catch up). */
+    public static double SETTLE_MS = 150;
+
+    /** Slower than STOP_SPEED_IN_S and turning slower than STOP_TURN_DEG_S. */
+    static boolean stopped(Velocity v) {
+        return Math.hypot(v.vx, v.vy) < STOP_SPEED_IN_S && Math.abs(v.omega) < Math.toRadians(STOP_TURN_DEG_S);
+    }
+
+    /** For each ball in lastSeen(), why the plan does not take it ("" if it does; BallPicker.WHY_*). */
+    public static List<String> lastReasons() {
+        return lastReasons;
+    }
 
     private static List<FloorBall> lastSeen = Collections.emptyList();
     private static List<Pose> lastRoute = Collections.emptyList();
@@ -49,6 +63,7 @@ public final class FloorCommands {
     private static List<Pose> lastPathPoints = Collections.emptyList();
     private static double lastPlanMs = 0;
     private static int lastScanLooks = 0;
+    private static List<String> lastReasons = Collections.emptyList();
 
     private FloorCommands() {
     }
@@ -98,6 +113,7 @@ public final class FloorCommands {
         Pose home = scan.home();
         return AutoCommands.turnTo(robot, new Pose(home.x(), home.y(), next))
                 .then(waitStopped(robot))
+                .then(Commands.waitMs(SETTLE_MS))
                 .then(Commands.lazy(() -> {
                     scan.look(robot.pose(), robot.balls());
                     return scanOn(robot, scan, maxBalls);
@@ -112,12 +128,9 @@ public final class FloorCommands {
         });
     }
 
-    /** Done once the speed is under STOP_SPEED_IN_S, or after STOP_WAIT_MS, whichever comes first. */
+    /** Done once stopped() (moving and turning), or after STOP_WAIT_MS, whichever comes first. */
     static Command waitStopped(Robot robot) {
-        return Commands.waitUntil(() -> {
-            Velocity v = robot.velocity();
-            return Math.hypot(v.vx, v.vy) < STOP_SPEED_IN_S;
-        }).raceWith(Commands.waitMs(STOP_WAIT_MS));
+        return Commands.waitUntil(() -> stopped(robot.velocity())).raceWith(Commands.waitMs(STOP_WAIT_MS));
     }
 
     /** One look from start, then plan; any failure (camera, null, planner) is an empty curve. */
@@ -143,12 +156,22 @@ public final class FloorCommands {
         } catch (RuntimeException e) {
             curve = BallCurve.EMPTY;
         }
+        // The plan's own time (route + the drawing samples); the telemetry reasons below are not part of it.
+        curve.samples();
+        double planMs = (System.nanoTime() - planStart) / 1e6;
+        List<String> reasons = Collections.emptyList();
+        try {
+            reasons = BallPicker.whyNot(start, seen, alliance, maxBalls, curve);
+        } catch (RuntimeException e) {
+            reasons = Collections.emptyList();
+        }
         lastSeen = seen;
+        lastReasons = reasons;
         lastScanLooks = scan.looks();
         lastRoute = curve.aims();
         lastCovered = curve.covered();
         lastPathPoints = curve.samples();
-        lastPlanMs = (System.nanoTime() - planStart) / 1e6;
+        lastPlanMs = planMs;
         return curve;
     }
 

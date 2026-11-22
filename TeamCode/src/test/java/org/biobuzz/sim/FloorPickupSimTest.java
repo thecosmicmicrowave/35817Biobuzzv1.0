@@ -35,6 +35,8 @@ public class FloorPickupSimTest {
     private static final double MIN_X = 70.75;
     private static final double END_IN = 6;
     private static final double PASS_IN = 2.5;
+    /** Allowed error of the true end against "front bumper END_PAST_IN past the farthest ball". */
+    private static final double END_PAST_TOL_IN = 1.5;
     /** Slowest allowed true speed between the first and last ball (a stop would be near 0). */
     private static final double MIN_SPEED_IN_S = 5;
     /** Moved this far from the start = the drive has begun. */
@@ -245,7 +247,9 @@ public class FloorPickupSimTest {
         StringBuilder passes = new StringBuilder();
         int from = 0;
         int firstPass = -1;
-        for (double[] ball : watch.route) {
+        // Every aim but the last: the run now ends short of a last aim once its balls are in (checked below).
+        for (int a = 0; a + 1 < watch.route.length; a++) {
+            double[] ball = watch.route[a];
             int best = -1;
             double bestDist = Double.MAX_VALUE;
             for (int i = from; i < watch.samples.size(); i++) {
@@ -264,6 +268,10 @@ public class FloorPickupSimTest {
             if (firstPass < 0) {
                 firstPass = best;
             }
+        }
+        if (firstPass < 0) {
+            // One aim: the no-stop span is just the takes (below).
+            firstPass = Integer.MAX_VALUE;
         }
         System.out.println(name + ": closest approach to each ball:" + passes);
         // No stops: from the first take or aim to the last, the true speed never drops near zero.
@@ -290,6 +298,17 @@ public class FloorPickupSimTest {
                 + " max %.1f in/s%n", name, minSpeed, slow[0], slow[1], maxSpeed);
         assertTrue(String.format(Locale.US, "%s: slowed to %.1f in/s at (%.1f, %.1f) between balls", name,
                 minSpeed, slow[0], slow[1]), minSpeed >= MIN_SPEED_IN_S);
+        // The run ends with the front bumper END_PAST_IN past the farthest ball taken (not RUN_PAST + 9.7 in).
+        double ex = watch.sim.pedroX();
+        double ey = watch.sim.pedroY();
+        double eh = watch.sim.heading();
+        double farthest = -Double.MAX_VALUE;
+        for (double[] b : watch.covered) {
+            farthest = Math.max(farthest, (b[0] - ex) * Math.cos(eh) + (b[1] - ey) * Math.sin(eh));
+        }
+        double past = Field.ROBOT_FRONT_IN - farthest;
+        System.out.printf(Locale.US, "%s: front bumper %.2f in past the farthest ball taken at the end%n", name, past);
+        assertEquals(name + ": front bumper past the farthest ball", BallPicker.END_PAST_IN, past, END_PAST_TOL_IN);
         assertEquals(name + ": ticks past a wall (" + watch.firstBad + ")", 0, watch.ticksPastWall);
         assertEquals(name + ": ticks on the hive frame (" + watch.firstBad + ")", 0, watch.ticksOnFrame);
     }

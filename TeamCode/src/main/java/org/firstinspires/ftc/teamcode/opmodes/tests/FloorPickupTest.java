@@ -67,6 +67,7 @@ public class FloorPickupTest extends NextOpMode {
     private List<FloorBall> previewSeen = Collections.emptyList();
     private BallCurve previewCurve = BallCurve.EMPTY;
     private double previewPlanMs;
+    private List<String> previewReasons = Collections.emptyList();
 
     public FloorPickupTest(Robot robot) {
         super(robot, BulkReadHook.INSTANCE, robot.initCheck());
@@ -149,6 +150,7 @@ public class FloorPickupTest extends NextOpMode {
         previewCurve = BallPicker.route(pose, previewSeen, robot.alliance(), MAX_BALLS);
         previewCurve.samples();
         previewPlanMs = (System.nanoTime() - t0) / 1e6;
+        previewReasons = BallPicker.whyNot(pose, previewSeen, robot.alliance(), MAX_BALLS, previewCurve);
     }
 
     /**
@@ -184,6 +186,16 @@ public class FloorPickupTest extends NextOpMode {
         return p.y() + Field.ROBOT_FRONT_IN * Math.sin(p.heading()) + left * Math.cos(p.heading());
     }
 
+    /** One line per seen ball the plan does not take, with why (worked out once per plan, not here). */
+    private void showReasons(List<FloorBall> seen, List<String> reasons) {
+        for (int i = 0; i < seen.size() && i < reasons.size(); i++) {
+            if (!reasons.get(i).isEmpty()) {
+                tele.detail("not taken " + i, String.format(Locale.US, "(%.1f, %.1f) %s", seen.get(i).x,
+                        seen.get(i).y, reasons.get(i)));
+            }
+        }
+    }
+
     private void show() {
         if (!tele.beginFrame()) {
             return;
@@ -206,12 +218,14 @@ public class FloorPickupTest extends NextOpMode {
                 tele.detail("aim " + (i++), String.format(Locale.US, "%.1f, %.1f, %.0f deg",
                         target.x(), target.y(), Math.toDegrees(target.heading())));
             }
+            showReasons(FloorCommands.lastSeen(), FloorCommands.lastReasons());
         }
         if (!running) {
             tele.add("preview", "saw " + previewSeen.size() + ", takes " + previewCurve.covered().size()
                     + " with " + previewCurve.aimCount() + " aim(s)"
                     + (previewCurve.startTurn() ? " (turn first)" : "")
                     + String.format(Locale.US, ", plan %.1f ms", previewPlanMs));
+            showReasons(previewSeen, previewReasons);
             if (finder instanceof LimelightBallFinder) {
                 int i = 0;
                 for (String line : ((LimelightBallFinder) finder).lastDetections()) {

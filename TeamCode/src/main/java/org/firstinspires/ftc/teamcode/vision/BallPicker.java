@@ -16,21 +16,24 @@ import java.util.List;
  * Which floor balls to take and the one smooth curve that takes them (see {@link BallCurve}).
  * <p>
  * The curve runs through a few AIM points (ball centres, points on the robot's heading line level with a ball, or the
- * midpoint of two balls side by side) without stopping,
- * intake leading (heading = the curve tangent), then RUN_PAST_IN beyond the last aim. A ball is taken when the curve
- * sweeps it into the intake: at some sample its centre is between the robot centre and the front bumper and wholly
- * inside the INTAKE_WIDTH_IN opening ({@link #coverage}). So one aim can take a whole column of balls.
+ * midpoint of two balls side by side) without stopping, intake leading (heading = the curve tangent). A ball is taken
+ * when the curve sweeps it into the intake: at some sample its centre is between the robot centre and the front bumper
+ * and wholly inside the INTAKE_WIDTH_IN opening ({@link #coverage}). So one aim can take a whole column of balls. The
+ * run ends as soon as the front bumper is END_PAST_IN past the last ball it takes: part-way along the last aim's
+ * Bezier, or a short straight extension past it.
  * <p>
- * Tangents: at the robot, its heading, unless the first aim is more than START_TURN_DEG off it (then it turns in place
- * first); at each aim, the direction from the point before to the point after; at the last aim, the direction from the
- * point before (so the run-past is straight on). Cubic Beziers with handles HANDLE * the chord, so joints are smooth.
+ * Tangents: at the robot, either its heading (no turn; not allowed past START_TURN_DEG) or straight at the first aim
+ * after a turn in place; both are tried and the cheaper safe one kept. At each aim, the direction from the point
+ * before to the point after; at the last aim, the direction from the point before. Cubic Beziers with handles
+ * HANDLE * the chord, so the joints are smooth.
  * <p>
  * Search: every sequence of up to maxBalls aims. Best = most balls taken (never more than maxBalls: sweeping more is
- * not allowed), then the lowest score = curve length + TURN_COST_IN_PER_RAD * every radian the heading turns. A chain
- * is out if any sample puts the robot centre over the centre line, the footprint within WALL_MARGIN_IN of a wall or on
- * the hive frame, bends tighter than MIN_RADIUS_IN, or the start turn sweeps through a wall or the frame; or if any
- * seen ball enters the footprint before it is in the intake (a bumper would push it), or a ball on the other half
- * enters the intake. Red plans as blue rotated 180 deg about the field centre.
+ * not allowed), then the lowest score = curve length + TURN_COST_IN_PER_RAD * every radian the heading turns (along
+ * the curve and in the start turn). A chain is out if any sample puts the robot centre over the centre line, the
+ * footprint within WALL_MARGIN_IN of a wall or on the hive frame, bends tighter than MIN_RADIUS_IN, or the start turn
+ * sweeps through a wall or the frame; or if any seen ball enters the footprint before it is in the intake (a bumper
+ * would push it), or a ball on the other half enters the intake. Red plans as blue rotated 180 deg about the field
+ * centre.
  */
 @Configurable
 public final class BallPicker {
@@ -43,9 +46,9 @@ public final class BallPicker {
     public static double WALL_MARGIN_IN = 1.0;
     /** Most balls one pickup takes. */
     public static int MAX_BALLS = 4;
-    /** Drive on this far past the last aim point, so the intake has swallowed it. */
-    public static double RUN_PAST_IN = 6;
-    /** First aim further than this off the robot's heading: turn in place to face it before driving. */
+    /** The run ends when the front bumper is this far past the last ball it takes. */
+    public static double END_PAST_IN = 3;
+    /** First aim further than this off the robot's heading: the robot must turn in place to face it first. */
     public static double START_TURN_DEG = 45;
     /** Bezier handle length as a fraction of the chord between two points. */
     public static double HANDLE = 0.35;
@@ -65,6 +68,17 @@ public final class BallPicker {
     /** coverage(): the ball centre is inside the footprint but not in the intake (a bumper would push it). */
     public static final int HIT = 2;
 
+    /** whyNot(): the ball is on the other alliance's half. */
+    public static final String WHY_OTHER_HALF = "other half";
+    /** whyNot(): no aim at this ball can be driven (wall, frame, centre line, radius). */
+    public static final String WHY_UNREACHABLE = "unreachable";
+    /** whyNot(): every pass at this ball pushes another ball with a bumper. */
+    public static final String WHY_BUMPED = "bumped";
+    /** whyNot(): every pass at this ball also sweeps up more balls than maxBalls. */
+    public static final String WHY_OVER_MAX = "over max";
+    /** whyNot(): it could be taken, but another plan took more balls or was cheaper. */
+    public static final String WHY_NOT_BEST = "not in best plan";
+
     /** Tests only: false turns off the lower-bound pruning (same answer, every sequence walked). */
     static boolean boundPruning = true;
 
@@ -78,8 +92,14 @@ public final class BallPicker {
     private static final int MAX_TRACKED = 63;
     private static final int TURN_SAMPLES = 12;
     private static final double TINY = 1e-6;
+    /** A turn first is only worth trying when the first aim is more than this off the heading. */
+    private static final double MIN_TURN_RAD = Math.toRadians(1);
     /** Scores this close are equal (sampling noise); the chain with fewer aims wins. */
     private static final double TIE_IN = 1e-3;
+    /** The end of a run never comes sooner than this along its last piece. */
+    private static final double MIN_END_IN = 0.5;
+    /** Longest straight extension past the last aim. */
+    private static final double MAX_EXTENSION_IN = 20;
     /** Robot centre to its farthest footprint corner (front corners), plus a hair for rounding. */
     private static final double REACH = Math.hypot(Math.max(Field.ROBOT_FRONT_IN, Field.ROBOT_BACK_IN),
             Field.ROBOT_SIDE_IN) + 1e-9;
@@ -169,9 +189,63 @@ public final class BallPicker {
         return routeBlue(robot, seen, maxBalls);
     }
 
-    /** The curve through these aim points in this order, no checks, nothing covered (EMPTY for none). */
+    /**
+     * For each seen ball (same order), why the plan does not take it, or "" if it does: WHY_OTHER_HALF; WHY_UNREACHABLE
+     * (no aim at it can be driven); else the best a single pass aimed at it can do alone: WHY_NOT_BEST (it could be
+     * taken), WHY_OVER_MAX (it would sweep more than maxBalls), WHY_BUMPED (it would push another ball). For
+     * telemetry: run once per plan.
+     */
+    public static List<String> whyNot(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls,
+                                      BallCurve plan) {
+        if (alliance == Alliance.RED) {
+            return whyNot(Field.rotate180(robot), rotate(seen), Alliance.BLUE, maxBalls, plan.rotate180());
+        }
+        List<FloorBall> tracked = tracked(robot, seen);
+        List<FloorBall> aims = aims(robot, seen);
+        int most = Math.min(maxBalls, MAX_BALLS);
+        List<String> out = new ArrayList<>();
+        for (FloorBall b : seen) {
+            if (near(plan.covered(), b, MERGE_IN)) {
+                out.add("");
+            } else if (!ballOnOurHalf(Alliance.BLUE, b.x)) {
+                out.add(WHY_OTHER_HALF);
+            } else {
+                int best = Planner.UNSAFE;
+                for (FloorBall aim : aims) {
+                    if (Math.hypot(aim.x - b.x, aim.y - b.y) > openingHalfWidth() + MERGE_IN) {
+                        continue;
+                    }
+                    Planner p = new Planner(robot, Collections.singletonList(aim), tracked, most);
+                    p.evaluate(new int[] {1});
+                    // Only a pass that takes this ball (or would, but for the failure) says anything about it.
+                    if (p.lastFail == Planner.OK && !near(p.balls(p.lastCover), b, MERGE_IN)) {
+                        continue;
+                    }
+                    best = Math.min(best, p.lastFail);
+                }
+                out.add(best == Planner.OK ? WHY_NOT_BEST : best == Planner.OVER ? WHY_OVER_MAX
+                        : best == Planner.BUMP ? WHY_BUMPED : WHY_UNREACHABLE);
+            }
+        }
+        return out;
+    }
+
+    private static boolean near(List<FloorBall> balls, FloorBall b, double within) {
+        for (FloorBall c : balls) {
+            if (Math.hypot(c.x - b.x, c.y - b.y) <= within) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The curve through these aim points in this order, no checks, nothing covered, ending at the last aim. */
     public static BallCurve curve(Pose robot, List<FloorBall> aims) {
-        return build(robot, aims, Double.POSITIVE_INFINITY, Collections.<FloorBall>emptyList());
+        if (aims.isEmpty()) {
+            return BallCurve.EMPTY;
+        }
+        boolean turn = needsStartTurn(robot.heading(), aims.get(0).x - robot.x(), aims.get(0).y - robot.y());
+        return build(robot, aims, turn, 1, 0, Double.POSITIVE_INFINITY, Collections.<FloorBall>emptyList());
     }
 
     /** This aim sequence's score ignoring balls (walls, frame, centre line, radius, start turn), +inf if unsafe. */
@@ -199,7 +273,12 @@ public final class BallPicker {
         }
         Planner planner = new Planner(robot, aims, tracked(robot, seen), maxBalls);
         double score = planner.evaluate(identity(aims.size()));
-        return build(robot, aims, score, planner.balls(planner.lastCover));
+        if (score == Double.POSITIVE_INFINITY) {
+            return build(robot, aims, needsStartTurn(robot.heading(), aims.get(0).x - robot.x(),
+                    aims.get(0).y - robot.y()), 1, 0, score, Collections.<FloorBall>emptyList());
+        }
+        return build(robot, aims, planner.lastTurn, planner.lastCut, planner.lastExt, score,
+                planner.balls(planner.lastCover));
     }
 
     private static int[] identity(int n) {
@@ -236,7 +315,8 @@ public final class BallPicker {
         for (int i : best) {
             ordered.add(aims.get(i - 1));
         }
-        return build(robot, ordered, planner.bestScore, planner.balls(planner.bestCover));
+        return build(robot, ordered, planner.bestTurn, planner.bestCut, planner.bestExt, planner.bestScore,
+                planner.balls(planner.bestCover));
     }
 
     /** The merged balls, nearest MAX_TRACKED: every ball the plan must take or keep clear of. */
@@ -257,10 +337,20 @@ public final class BallPicker {
         });
     }
 
-    /** A one-aim curve to this point is safe (walls, frame, centre line, radius, start turn; balls ignored). */
-    private static boolean reachable(Pose robot, FloorBall aim) {
-        return new Planner(robot, Collections.singletonList(aim), Collections.<FloorBall>emptyList(),
-                Integer.MAX_VALUE).evaluate(new int[] {1}) < Double.POSITIVE_INFINITY;
+    /**
+     * A one-aim curve to this point is safe (walls, frame, centre line, radius, start turn), with the run ending as
+     * it would once the aim's own balls are taken (so a ball by a wall counts if the robot can stop short of the
+     * wall). Other balls are ignored here; the search checks them.
+     */
+    private static boolean reachable(Pose robot, FloorBall aim, List<FloorBall> wanted) {
+        List<FloorBall> own = new ArrayList<>();
+        for (FloorBall b : wanted) {
+            if (Math.hypot(b.x - aim.x, b.y - aim.y) <= openingHalfWidth() + TINY) {
+                own.add(b);
+            }
+        }
+        return new Planner(robot, Collections.singletonList(aim), own, Integer.MAX_VALUE)
+                .evaluate(new int[] {1}) < Double.POSITIVE_INFINITY;
     }
 
     /**
@@ -269,8 +359,9 @@ public final class BallPicker {
      */
     static List<FloorBall> candidates(Pose robot, List<FloorBall> seen) {
         List<FloorBall> kept = new ArrayList<>();
-        for (FloorBall ball : merge(seen)) {
-            if (ballOnOurHalf(Alliance.BLUE, ball.x) && reachable(robot, ball)) {
+        List<FloorBall> merged = merge(seen);
+        for (FloorBall ball : merged) {
+            if (ballOnOurHalf(Alliance.BLUE, ball.x) && reachable(robot, ball, merged)) {
                 kept.add(ball);
             }
         }
@@ -324,7 +415,7 @@ public final class BallPicker {
             if (aims.size() >= MAX_AIMS) {
                 break;
             }
-            if (reachable(robot, aim)) {
+            if (reachable(robot, aim, wanted)) {
                 aims.add(aim);
             }
         }
@@ -333,28 +424,34 @@ public final class BallPicker {
             if (aims.size() >= MAX_AIMS) {
                 break;
             }
-            if (reachable(robot, mid)) {
+            if (reachable(robot, mid, wanted)) {
                 aims.add(mid);
             }
         }
         return aims;
     }
 
-    /** The robot turns in place first: the first aim (dx, dy away) is more than START_TURN_DEG off heading. */
+    /** The robot must turn in place first: the first aim (dx, dy away) is more than START_TURN_DEG off heading. */
     private static boolean needsStartTurn(double heading, double dx, double dy) {
         return Math.abs(wrap(Math.atan2(dy, dx) - heading)) > Math.toRadians(START_TURN_DEG);
     }
 
-    /** Points and tangents for this aim order (the rules in the class comment), as a BallCurve. */
-    private static BallCurve build(Pose robot, List<FloorBall> ordered, double cost, List<FloorBall> covered) {
+    /**
+     * The curve for this aim order: turn = start with a turn in place to face the first aim; cut = the u on the last
+     * aim's Bezier where the run stops; ext = the straight run past the last aim (only with cut = 1).
+     */
+    private static BallCurve build(Pose robot, List<FloorBall> ordered, boolean turn, double cut, double ext,
+                                   double cost, List<FloorBall> covered) {
         int n = ordered.size();
         if (n == 0) {
             return BallCurve.EMPTY;
         }
-        double[] px = new double[n + 2];
-        double[] py = new double[n + 2];
-        double[] tx = new double[n + 2];
-        double[] ty = new double[n + 2];
+        boolean extended = cut >= 1 && ext > TINY;
+        int size = n + 1 + (extended ? 1 : 0);
+        double[] px = new double[size];
+        double[] py = new double[size];
+        double[] tx = new double[size];
+        double[] ty = new double[size];
         px[0] = robot.x();
         py[0] = robot.y();
         for (int i = 0; i < n; i++) {
@@ -362,7 +459,6 @@ public final class BallPicker {
             py[i + 1] = ordered.get(i).y;
         }
         double h = robot.heading();
-        boolean turn = needsStartTurn(h, px[1] - px[0], py[1] - py[0]);
         double[] t = turn ? unit(px[1] - px[0], py[1] - py[0]) : new double[] {Math.cos(h), Math.sin(h)};
         tx[0] = t[0];
         ty[0] = t[1];
@@ -374,11 +470,13 @@ public final class BallPicker {
         t = unit(px[n] - px[n - 1], py[n] - py[n - 1]);
         tx[n] = t[0];
         ty[n] = t[1];
-        px[n + 1] = px[n] + tx[n] * RUN_PAST_IN;
-        py[n + 1] = py[n] + ty[n] * RUN_PAST_IN;
-        tx[n + 1] = tx[n];
-        ty[n + 1] = ty[n];
-        return new BallCurve(px, py, tx, ty, HANDLE, turn, h, cost, covered);
+        if (extended) {
+            px[n + 1] = px[n] + tx[n] * ext;
+            py[n + 1] = py[n] + ty[n] * ext;
+            tx[n + 1] = tx[n];
+            ty[n + 1] = ty[n];
+        }
+        return new BallCurve(px, py, tx, ty, n, Math.min(1, cut), HANDLE, turn, h, cost, covered);
     }
 
     /** Unit vector along (dx, dy); NaNs if it has no length. */
@@ -448,17 +546,27 @@ public final class BallPicker {
 
     /**
      * Scores aim sequences, blue only. Point 0 is the robot, 1..m the aims. Each piece of a chain (the start turn,
-     * each Bezier, the run past) depends only on its ends and their neighbours, so each is memoised with its score
-     * (+inf if unsafe), the wanted balls it sweeps into the intake (cover) and the balls it pushes before taking them
-     * (hit). A chain is valid if no piece hits a ball that an earlier piece has not already taken.
+     * each Bezier, the last aim's Bezier up to where the run ends) depends only on its ends and their neighbours, so
+     * each is memoised with its score (+inf if unsafe), the wanted balls it sweeps into the intake (cover) and the
+     * balls it pushes before taking them (hit). A chain is valid if no piece hits a ball that an earlier piece has not
+     * already taken. The start choice (turn first or not) rides in the "point before" slot of the first Bezier.
      */
     private static final class Planner {
+        /** Failure kinds of evaluate(), best first. */
+        static final int OK = 0;
+        static final int OVER = 1;
+        static final int BUMP = 2;
+        static final int UNSAFE = 3;
+
         final double[] px;
         final double[] py;
         final double heading;
         final int m;
-        /** Index meaning "no point before" (the robot) or "no point after" (the last aim). */
+        /** "Point before" of the first Bezier, no start turn (also: "no point after" for the last aim). */
         final int none;
+        /** "Point before" of the first Bezier after a turn in place to face the first aim. */
+        final int turn;
+        final int k;
         final int maxBalls;
         final List<FloorBall> tracked;
         final double[] bx;
@@ -469,9 +577,12 @@ public final class BallPicker {
         final double[] segMemo;
         final long[] segCover;
         final long[] segHit;
-        final double[] runMemo;
-        final long[] runCover;
-        final long[] runHit;
+        final double[] endMemo;
+        final long[] endCover;
+        final long[] endHit;
+        final double[] endCut;
+        final double[] endExt;
+        /** [first aim * 2 + (turn ? 1 : 0)]. */
         final double[] startMemo;
         final long[] startCover;
         final long[] startHit;
@@ -480,18 +591,29 @@ public final class BallPicker {
         final double[] d = new double[2];
         final double[] dd = new double[2];
         final int[] near;
-        /** Set by sample() and sweep(). */
+        private int nearCount;
+        /** Set by the piece evaluators. */
         long pieceCover;
         long pieceHit;
+        double pieceCut;
+        double pieceExt;
         /** Set by evaluate(). */
         long lastCover;
+        boolean lastTurn;
+        double lastCut;
+        double lastExt;
+        int lastFail;
 
         int[] order;
         boolean[] used;
+        int firstBefore;
         int[] bestOrder;
         double bestScore;
         int bestCount;
         long bestCover;
+        boolean bestTurn;
+        double bestCut;
+        double bestExt;
         int potential;
 
         Planner(Pose robot, List<FloorBall> aims, List<FloorBall> tracked, int maxBalls) {
@@ -506,6 +628,8 @@ public final class BallPicker {
             }
             heading = robot.heading();
             none = m + 1;
+            turn = m + 2;
+            k = m + 3;
             this.maxBalls = maxBalls;
             this.tracked = tracked;
             int n = tracked.size();
@@ -531,18 +655,21 @@ public final class BallPicker {
                     }
                 }
             }
-            int k = m + 2;
-            segMemo = new double[k * k * k * k];
-            segCover = new long[k * k * k * k];
-            segHit = new long[k * k * k * k];
-            runMemo = new double[k * k];
-            runCover = new long[k * k];
-            runHit = new long[k * k];
-            startMemo = new double[k];
-            startCover = new long[k];
-            startHit = new long[k];
+            int k4 = k * k * k * k;
+            int k3 = k * k * k;
+            segMemo = new double[k4];
+            segCover = new long[k4];
+            segHit = new long[k4];
+            endMemo = new double[k3];
+            endCover = new long[k3];
+            endHit = new long[k3];
+            endCut = new double[k3];
+            endExt = new double[k3];
+            startMemo = new double[2 * (m + 1)];
+            startCover = new long[2 * (m + 1)];
+            startHit = new long[2 * (m + 1)];
             Arrays.fill(segMemo, Double.NaN);
-            Arrays.fill(runMemo, Double.NaN);
+            Arrays.fill(endMemo, Double.NaN);
             Arrays.fill(startMemo, Double.NaN);
         }
 
@@ -557,35 +684,63 @@ public final class BallPicker {
             return out;
         }
 
-        /** Score of one full aim sequence (indices 1..m), +inf if invalid; what it covers in lastCover. */
+        /**
+         * Score of one full aim sequence (indices 1..m), trying the start with and without a turn in place and
+         * keeping the cheaper valid one; +inf if neither is valid. Sets lastCover/lastTurn/lastCut/lastExt, and
+         * lastFail (the best failure kind over both starts).
+         */
         double evaluate(int[] ord) {
-            int k = ord.length;
-            long cover = 0;
-            double total = start(ord[0]);
-            if (total == Double.POSITIVE_INFINITY || (startHit[ord[0]] & ~cover) != 0) {
-                return Double.POSITIVE_INFINITY;
-            }
-            cover |= startCover[ord[0]];
-            for (int s = 0; s < k; s++) {
-                int before = s == 0 ? none : (s == 1 ? 0 : ord[s - 2]);
-                int from = s == 0 ? 0 : ord[s - 1];
-                int after = s + 1 < k ? ord[s + 1] : none;
-                int key = key(before, from, ord[s], after);
-                total += segment(key, before, from, ord[s], after);
-                if (total == Double.POSITIVE_INFINITY || (segHit[key] & ~cover) != 0) {
-                    return Double.POSITIVE_INFINITY;
+            double best = Double.POSITIVE_INFINITY;
+            lastFail = UNSAFE;
+            for (int v = 0; v < 2; v++) {
+                int fail = OK;
+                int first = v == 0 ? none : turn;
+                int k0 = ord.length;
+                long cover = 0;
+                double total = start(ord[0], first);
+                if (total == Double.POSITIVE_INFINITY) {
+                    fail = UNSAFE;
+                } else if ((startHit[startKey(ord[0], first)] & ~cover) != 0) {
+                    fail = BUMP;
                 }
-                cover |= segCover[key];
+                cover |= startCover[startKey(ord[0], first)];
+                for (int s = 0; s + 1 < k0 && fail == OK; s++) {
+                    int before = s == 0 ? first : (s == 1 ? 0 : ord[s - 2]);
+                    int from = s == 0 ? 0 : ord[s - 1];
+                    int key = key(before, from, ord[s], ord[s + 1]);
+                    total += segment(key, before, from, ord[s], ord[s + 1]);
+                    if (total == Double.POSITIVE_INFINITY) {
+                        fail = UNSAFE;
+                    } else if ((segHit[key] & ~cover) != 0) {
+                        fail = BUMP;
+                    }
+                    cover |= segCover[key];
+                }
+                if (fail == OK) {
+                    int before = k0 == 1 ? first : (k0 == 2 ? 0 : ord[k0 - 3]);
+                    int from = k0 == 1 ? 0 : ord[k0 - 2];
+                    int ek = endKey(before, from, ord[k0 - 1]);
+                    total += end(ek, before, from, ord[k0 - 1]);
+                    if (total == Double.POSITIVE_INFINITY) {
+                        fail = UNSAFE;
+                    } else if ((endHit[ek] & ~cover) != 0) {
+                        fail = BUMP;
+                    } else {
+                        cover |= endCover[ek];
+                        if (Long.bitCount(cover & wanted) > maxBalls) {
+                            fail = OVER;
+                        } else if (total < best) {
+                            best = total;
+                            lastCover = cover;
+                            lastTurn = first == turn;
+                            lastCut = endCut[ek];
+                            lastExt = endExt[ek];
+                        }
+                    }
+                }
+                lastFail = Math.min(lastFail, fail);
             }
-            int before = k == 1 ? 0 : ord[k - 2];
-            int rk = before * (m + 2) + ord[k - 1];
-            total += runPast(before, ord[k - 1]);
-            if (total == Double.POSITIVE_INFINITY || (runHit[rk] & ~cover) != 0) {
-                return Double.POSITIVE_INFINITY;
-            }
-            cover |= runCover[rk];
-            lastCover = cover;
-            return Long.bitCount(cover & wanted) > maxBalls ? Double.POSITIVE_INFINITY : total;
+            return best;
         }
 
         /** The best aim sequence (most balls covered, then cheapest), or null if nothing can be taken. */
@@ -618,60 +773,56 @@ public final class BallPicker {
                 if (used[i] || (aimBalls[i] & ~cover) == 0) {
                     continue;
                 }
-                double next;
-                long hit;
-                long got;
-                if (depth == 0) {
-                    next = partial + start(i);
-                    hit = startHit[i];
-                    got = startCover[i];
-                } else {
-                    // Choosing order[depth] fixes the segment that ends at order[depth - 1].
-                    int before = depth == 1 ? none : (depth == 2 ? 0 : order[depth - 3]);
-                    int from = depth == 1 ? 0 : order[depth - 2];
-                    int key = key(before, from, order[depth - 1], i);
-                    next = partial + segment(key, before, from, order[depth - 1], i);
-                    hit = segHit[key];
-                    got = segCover[key];
+                for (int v = 0; v < (depth == 0 ? 2 : 1); v++) {
+                    double next;
+                    long hit;
+                    long got;
+                    if (depth == 0) {
+                        firstBefore = v == 0 ? none : turn;
+                        next = partial + start(i, firstBefore);
+                        hit = startHit[startKey(i, firstBefore)];
+                        got = startCover[startKey(i, firstBefore)];
+                    } else {
+                        // Choosing order[depth] fixes the segment that ends at order[depth - 1].
+                        int before = depth == 1 ? firstBefore : (depth == 2 ? 0 : order[depth - 3]);
+                        int from = depth == 1 ? 0 : order[depth - 2];
+                        int key = key(before, from, order[depth - 1], i);
+                        next = partial + segment(key, before, from, order[depth - 1], i);
+                        hit = segHit[key];
+                        got = segCover[key];
+                    }
+                    if (next == Double.POSITIVE_INFINITY || (hit & ~cover) != 0) {
+                        continue;
+                    }
+                    long nextCover = cover | got;
+                    if (Long.bitCount(nextCover & wanted) > maxBalls) {
+                        continue;
+                    }
+                    // Every later piece adds a score >= 0 (the run may now end anywhere along the last aim's Bezier,
+                    // so nothing more can be assumed). Only once the best already takes all it could may that end
+                    // the branch; ties are kept (a chain scoring the same with fewer aims still wins).
+                    if (boundPruning && bestCount >= potential && next > bestScore + TIE_IN) {
+                        continue;
+                    }
+                    used[i] = true;
+                    order[depth] = i;
+                    search(depth + 1, next, nextCover);
+                    used[i] = false;
                 }
-                if (next == Double.POSITIVE_INFINITY || (hit & ~cover) != 0) {
-                    continue;
-                }
-                long nextCover = cover | got;
-                if (Long.bitCount(nextCover & wanted) > maxBalls) {
-                    continue;
-                }
-                int last = depth == 0 ? 0 : order[depth - 1];
-                double bound = next + Math.hypot(px[i] - px[last], py[i] - py[last]) + RUN_PAST_IN;
-                // Only once the best already takes all it could may a cheaper bound end the branch.
-                // (Ties are kept: a chain scoring the same with fewer aims still wins.)
-                if (boundPruning && bestCount >= potential && bound > bestScore + TIE_IN) {
-                    continue;
-                }
-                used[i] = true;
-                order[depth] = i;
-                search(depth + 1, next, nextCover);
-                used[i] = false;
             }
         }
 
-        /** order[0..depth-1] as a finished chain: the open segment to its last aim, then the run past. */
+        /** order[0..depth-1] as a finished chain: the last aim's Bezier up to where the run ends. */
         private void complete(int depth, double partial, long cover) {
-            int before = depth == 1 ? none : (depth == 2 ? 0 : order[depth - 3]);
+            int before = depth == 1 ? firstBefore : (depth == 2 ? 0 : order[depth - 3]);
             int from = depth == 1 ? 0 : order[depth - 2];
             int to = order[depth - 1];
-            int key = key(before, from, to, none);
-            double total = partial + segment(key, before, from, to, none);
-            if (total == Double.POSITIVE_INFINITY || (segHit[key] & ~cover) != 0) {
+            int ek = endKey(before, from, to);
+            double total = partial + end(ek, before, from, to);
+            if (total == Double.POSITIVE_INFINITY || (endHit[ek] & ~cover) != 0) {
                 return;
             }
-            long c = cover | segCover[key];
-            int rk = from * (m + 2) + to;
-            total += runPast(from, to);
-            if (total == Double.POSITIVE_INFINITY || (runHit[rk] & ~c) != 0) {
-                return;
-            }
-            c |= runCover[rk];
+            long c = cover | endCover[ek];
             int count = Long.bitCount(c & wanted);
             if (count == 0 || count > maxBalls) {
                 return;
@@ -684,27 +835,48 @@ public final class BallPicker {
                 bestScore = total;
                 bestCover = c;
                 bestOrder = Arrays.copyOf(order, depth);
+                bestTurn = firstBefore == turn;
+                bestCut = endCut[ek];
+                bestExt = endExt[ek];
             }
         }
 
         private int key(int before, int from, int to, int after) {
-            int k = m + 2;
             return ((before * k + from) * k + to) * k + after;
         }
 
-        /** The start turn (if this first aim needs one): its cost, +inf if the sweep hits a wall or the frame. */
-        double start(int first) {
-            double v = startMemo[first];
+        private int endKey(int before, int from, int to) {
+            return (before * k + from) * k + to;
+        }
+
+        private int startKey(int first, int firstBefore) {
+            return first * 2 + (firstBefore == turn ? 1 : 0);
+        }
+
+        /**
+         * The start for this first aim: no turn (firstBefore = none; not allowed past START_TURN_DEG) costs nothing;
+         * a turn in place to face it (firstBefore = turn; only worth it past MIN_TURN_RAD) costs TURN_COST per radian,
+         * +inf if the sweep hits a wall or the frame. Its cover / hit are the balls the sweep touches.
+         */
+        double start(int first, int firstBefore) {
+            int sk = startKey(first, firstBefore);
+            double v = startMemo[sk];
             if (Double.isNaN(v)) {
                 v = 0;
                 pieceCover = 0;
                 pieceHit = 0;
                 double dx = px[first] - px[0];
                 double dy = py[first] - py[0];
+                double sweep = wrap(Math.atan2(dy, dx) - heading);
                 if (Math.hypot(dx, dy) < TINY) {
                     v = Double.POSITIVE_INFINITY;
-                } else if (needsStartTurn(heading, dx, dy)) {
-                    double sweep = wrap(Math.atan2(dy, dx) - heading);
+                } else if (firstBefore == none) {
+                    if (needsStartTurn(heading, dx, dy)) {
+                        v = Double.POSITIVE_INFINITY;
+                    }
+                } else if (Math.abs(sweep) < MIN_TURN_RAD) {
+                    v = Double.POSITIVE_INFINITY;
+                } else {
                     collectNear(px[0] - REACH, px[0] + REACH, py[0] - REACH, py[0] + REACH);
                     for (int s = 0; s <= TURN_SAMPLES && v == 0; s++) {
                         double h = heading + sweep * s / TURN_SAMPLES;
@@ -718,22 +890,28 @@ public final class BallPicker {
                         v = TURN_COST_IN_PER_RAD * Math.abs(sweep);
                     }
                 }
-                startMemo[first] = v;
-                startCover[first] = pieceCover;
-                startHit[first] = pieceHit;
+                startMemo[sk] = v;
+                startCover[sk] = pieceCover;
+                startHit[sk] = pieceHit;
             }
             return v;
         }
 
-        /** Tangent at point i between before and after (none = the robot's start rule / the last-aim rule). */
+        /**
+         * Tangent at point i between before and after. At the robot (i = 0): its heading if before = none (unless
+         * the first aim needs a turn), straight at the first aim (after) if before = turn. At the last aim (after =
+         * none): from the point before. Elsewhere: from the point before to the point after.
+         */
         private boolean tangent(int before, int i, int after, double[] out) {
             double dx;
             double dy;
             if (i == 0) {
-                // The robot: its heading, or straight at the first aim (after) if that needs a start turn.
                 dx = px[after] - px[0];
                 dy = py[after] - py[0];
-                if (!needsStartTurn(heading, dx, dy)) {
+                if (before == none) {
+                    if (needsStartTurn(heading, dx, dy)) {
+                        return false;
+                    }
                     out[0] = Math.cos(heading);
                     out[1] = Math.sin(heading);
                     return true;
@@ -754,26 +932,34 @@ public final class BallPicker {
             return true;
         }
 
-        /** Bezier from point `from` to `to`: its length + turn cost, +inf if unsafe or degenerate. Memoised. */
+        /** Controls of the Bezier from `from` to `to` into `controls`; false if degenerate. */
+        private boolean bezierControls(int before, int from, int to, int after) {
+            double[] t0 = new double[2];
+            double[] t1 = new double[2];
+            double chord = Math.hypot(px[to] - px[from], py[to] - py[from]);
+            if (chord < TINY || !tangent(before, from, to, t0) || !tangent(from, to, after, t1)) {
+                return false;
+            }
+            double a = HANDLE * chord;
+            controls[0] = px[from];
+            controls[1] = py[from];
+            controls[2] = px[from] + t0[0] * a;
+            controls[3] = py[from] + t0[1] * a;
+            controls[4] = px[to] - t1[0] * a;
+            controls[5] = py[to] - t1[1] * a;
+            controls[6] = px[to];
+            controls[7] = py[to];
+            return true;
+        }
+
+        /** A Bezier between aims (not the last): its length + turn cost, +inf if unsafe or degenerate. Memoised. */
         double segment(int key, int before, int from, int to, int after) {
             double v = segMemo[key];
             if (Double.isNaN(v)) {
                 v = Double.POSITIVE_INFINITY;
                 pieceCover = 0;
                 pieceHit = 0;
-                double[] t0 = new double[2];
-                double[] t1 = new double[2];
-                double chord = Math.hypot(px[to] - px[from], py[to] - py[from]);
-                if (chord >= TINY && tangent(before, from, to, t0) && tangent(from, to, after, t1)) {
-                    double a = HANDLE * chord;
-                    controls[0] = px[from];
-                    controls[1] = py[from];
-                    controls[2] = px[from] + t0[0] * a;
-                    controls[3] = py[from] + t0[1] * a;
-                    controls[4] = px[to] - t1[0] * a;
-                    controls[5] = py[to] - t1[1] * a;
-                    controls[6] = px[to];
-                    controls[7] = py[to];
+                if (bezierControls(before, from, to, after)) {
                     v = sample(controls);
                 }
                 segMemo[key] = v;
@@ -783,38 +969,31 @@ public final class BallPicker {
             return v;
         }
 
-        /** The straight run past the last aim (tangent from the point before): its length, +inf if unsafe. */
-        double runPast(int before, int last) {
-            int key = before * (m + 2) + last;
-            double v = runMemo[key];
+        /**
+         * The last aim's Bezier, driven until the front bumper is END_PAST_IN past the last wanted ball it takes
+         * (cut part-way, or a straight extension past the aim if a ball is taken that late). With nothing taken it
+         * runs to the aim. Score, cover, hit count only up to that end. Memoised by (before, from, to): the piece
+         * measures its own takes, whatever earlier pieces took.
+         */
+        double end(int ek, int before, int from, int to) {
+            double v = endMemo[ek];
             if (Double.isNaN(v)) {
                 v = Double.POSITIVE_INFINITY;
                 pieceCover = 0;
                 pieceHit = 0;
-                double[] t = new double[2];
-                if (tangent(before, last, none, t)) {
-                    double a = HANDLE * RUN_PAST_IN;
-                    double ex = px[last] + t[0] * RUN_PAST_IN;
-                    double ey = py[last] + t[1] * RUN_PAST_IN;
-                    controls[0] = px[last];
-                    controls[1] = py[last];
-                    controls[2] = px[last] + t[0] * a;
-                    controls[3] = py[last] + t[1] * a;
-                    controls[4] = ex - t[0] * a;
-                    controls[5] = ey - t[1] * a;
-                    controls[6] = ex;
-                    controls[7] = ey;
-                    v = sample(controls);
+                pieceCut = 1;
+                pieceExt = 0;
+                if (bezierControls(before, from, to, none)) {
+                    v = sampleEnd(controls);
                 }
-                runMemo[key] = v;
-                runCover[key] = pieceCover;
-                runHit[key] = pieceHit;
+                endMemo[ek] = v;
+                endCover[ek] = pieceCover;
+                endHit[ek] = pieceHit;
+                endCut[ek] = pieceCut;
+                endExt[ek] = pieceExt;
             }
             return v;
         }
-
-        /** Tracked balls whose centre is inside this box go into near[] (count in nearCount). */
-        private int nearCount;
 
         private void collectNear(double minX, double maxX, double minY, double maxY) {
             nearCount = 0;
@@ -846,17 +1025,19 @@ public final class BallPicker {
             }
         }
 
+        /** The run length at which the front bumper was level with ball j (the robot at x, y facing tx, ty). */
+        private double frontLevel(double run, double x, double y, double tx, double ty, int j) {
+            double forward = (bx[j] - x) * tx + (by[j] - y) * ty;
+            return run - (Field.ROBOT_FRONT_IN - forward);
+        }
+
         /**
          * Walk one Bezier at most SAMPLE_IN apart: length + TURN_COST * |heading change|, +inf if any sample fails.
          * Sets pieceCover / pieceHit. Every sample lies in the control points' bounding box, so only balls within
          * REACH of that box can touch the footprint.
          */
         private double sample(double[] c) {
-            double minX = Math.min(Math.min(c[0], c[2]), Math.min(c[4], c[6]));
-            double maxX = Math.max(Math.max(c[0], c[2]), Math.max(c[4], c[6]));
-            double minY = Math.min(Math.min(c[1], c[3]), Math.min(c[5], c[7]));
-            double maxY = Math.max(Math.max(c[1], c[3]), Math.max(c[5], c[7]));
-            collectNear(minX - REACH, maxX + REACH, minY - REACH, maxY + REACH);
+            collectNear(minOf(c, 0) - REACH, maxOf(c, 0) + REACH, minOf(c, 1) - REACH, maxOf(c, 1) + REACH);
             int steps = BallCurve.steps(c, SAMPLE_IN);
             double length = 0;
             double turned = 0;
@@ -872,14 +1053,8 @@ public final class BallPicker {
                     return Double.POSITIVE_INFINITY;
                 }
                 double h = Math.atan2(d[1], d[0]);
-                if (!fits(p[0], p[1], h)) {
+                if (!fits(p[0], p[1], h) || tooTight(c, u)) {
                     return Double.POSITIVE_INFINITY;
-                }
-                if (MIN_RADIUS_IN > 0) {
-                    BallCurve.second(c, u, dd);
-                    if (BallCurve.curvature(d, dd) * MIN_RADIUS_IN > 1) {
-                        return Double.POSITIVE_INFINITY;
-                    }
                 }
                 touch(p[0], p[1], d[0] / speed, d[1] / speed);
                 if (s > 0) {
@@ -891,6 +1066,159 @@ public final class BallPicker {
                 lastH = h;
             }
             return length + TURN_COST_IN_PER_RAD * turned;
+        }
+
+        private boolean tooTight(double[] c, double u) {
+            if (MIN_RADIUS_IN <= 0) {
+                return false;
+            }
+            BallCurve.second(c, u, dd);
+            return BallCurve.curvature(d, dd) * MIN_RADIUS_IN > 1;
+        }
+
+        /**
+         * The last aim's Bezier: walk all of it recording, per sample, run length, turning, whether it is safe, and
+         * for each near ball where it was taken (the run length at which the front bumper was level with it) or first
+         * pushed. The run ends END_PAST_IN after the last take (never sooner than MIN_END_IN); past the aim it goes on
+         * straight along the aim's tangent, and a ball taken on that stretch moves the end on again. Only what happens
+         * before the end counts. Sets pieceCover / pieceHit / pieceCut / pieceExt.
+         */
+        private double sampleEnd(double[] c) {
+            double[] t = new double[] {c[6] - c[4], c[7] - c[5]};
+            double tl = Math.hypot(t[0], t[1]);
+            if (tl < TINY) {
+                return Double.POSITIVE_INFINITY;
+            }
+            t[0] /= tl;
+            t[1] /= tl;
+            double ex = c[6] + t[0] * MAX_EXTENSION_IN;
+            double ey = c[7] + t[1] * MAX_EXTENSION_IN;
+            collectNear(Math.min(minOf(c, 0), ex) - REACH, Math.max(maxOf(c, 0), ex) + REACH,
+                    Math.min(minOf(c, 1), ey) - REACH, Math.max(maxOf(c, 1), ey) + REACH);
+            int steps = BallCurve.steps(c, SAMPLE_IN);
+            double[] run = new double[steps + 1];
+            double[] turnedTo = new double[steps + 1];
+            int firstBad = -1;
+            double[] takenAt = new double[nearCount];
+            int[] takenIdx = new int[nearCount];
+            int[] hitIdx = new int[nearCount];
+            Arrays.fill(takenIdx, -1);
+            Arrays.fill(hitIdx, -1);
+            double lastX = 0;
+            double lastY = 0;
+            double lastH = 0;
+            for (int s = 0; s <= steps; s++) {
+                double u = (double) s / steps;
+                BallCurve.bezier(c, u, p);
+                BallCurve.derivative(c, u, d);
+                double speed = Math.hypot(d[0], d[1]);
+                double h = Math.atan2(d[1], d[0]);
+                if (s > 0) {
+                    run[s] = run[s - 1] + Math.hypot(p[0] - lastX, p[1] - lastY);
+                    turnedTo[s] = turnedTo[s - 1] + Math.abs(wrap(h - lastH));
+                }
+                lastX = p[0];
+                lastY = p[1];
+                lastH = h;
+                if (firstBad < 0 && (speed < TINY || !fits(p[0], p[1], h) || tooTight(c, u))) {
+                    firstBad = s;
+                }
+                if (speed >= TINY) {
+                    record(s, run[s], p[0], p[1], d[0] / speed, d[1] / speed, takenAt, takenIdx, hitIdx);
+                }
+            }
+            double length = run[steps];
+            double endAt = endFor(takenAt, takenIdx, length);
+            if (endAt <= length) {
+                int e = 1;
+                while (e < steps && run[e] < endAt) {
+                    e++;
+                }
+                if (firstBad >= 0 && firstBad <= e) {
+                    return Double.POSITIVE_INFINITY;
+                }
+                double frac = run[e] > run[e - 1] ? (endAt - run[e - 1]) / (run[e] - run[e - 1]) : 1;
+                pieceCut = Math.min(1, Math.max(TINY, (e - 1 + Math.max(0, Math.min(1, frac))) / steps));
+                pieceExt = 0;
+                masks(takenIdx, hitIdx, e);
+                return endAt + TURN_COST_IN_PER_RAD * turnedTo[e];
+            }
+            if (firstBad >= 0) {
+                return Double.POSITIVE_INFINITY;
+            }
+            // Past the aim: straight on along its tangent, sample by sample, until the end (which a late take moves).
+            double h = Math.atan2(t[1], t[0]);
+            int s = steps;
+            double ext = 0;
+            while (length + ext < endAt && ext < MAX_EXTENSION_IN) {
+                ext = Math.min(Math.min(ext + SAMPLE_IN, endAt - length), MAX_EXTENSION_IN);
+                double x = c[6] + t[0] * ext;
+                double y = c[7] + t[1] * ext;
+                if (!fits(x, y, h)) {
+                    return Double.POSITIVE_INFINITY;
+                }
+                s++;
+                record(s, length + ext, x, y, t[0], t[1], takenAt, takenIdx, hitIdx);
+                endAt = Math.max(endAt, endFor(takenAt, takenIdx, length + ext));
+            }
+            pieceCut = 1;
+            pieceExt = ext;
+            masks(takenIdx, hitIdx, s);
+            return length + ext + TURN_COST_IN_PER_RAD * turnedTo[steps];
+        }
+
+        /** One pose of the end piece against the near balls: first take (and its run level) and first push. */
+        private void record(int s, double runAt, double x, double y, double tx, double ty, double[] takenAt,
+                            int[] takenIdx, int[] hitIdx) {
+            for (int n = 0; n < nearCount; n++) {
+                if (takenIdx[n] >= 0) {
+                    continue;
+                }
+                int j = near[n];
+                int cov = coverage(x, y, tx, ty, bx[j], by[j]);
+                if (cov == COVERED && (wanted >> j & 1) != 0) {
+                    takenIdx[n] = s;
+                    takenAt[n] = frontLevel(runAt, x, y, tx, ty, j);
+                } else if (cov != CLEAR && hitIdx[n] < 0) {
+                    hitIdx[n] = s;
+                }
+            }
+        }
+
+        /** END_PAST_IN after the last take so far, at least MIN_END_IN; with no take, the whole length. */
+        private double endFor(double[] takenAt, int[] takenIdx, double length) {
+            double last = Double.NEGATIVE_INFINITY;
+            for (int n = 0; n < nearCount; n++) {
+                if (takenIdx[n] >= 0) {
+                    last = Math.max(last, takenAt[n]);
+                }
+            }
+            if (last == Double.NEGATIVE_INFINITY) {
+                return length;
+            }
+            return Math.max(MIN_END_IN, last + END_PAST_IN);
+        }
+
+        private void masks(int[] takenIdx, int[] hitIdx, int upTo) {
+            pieceCover = 0;
+            pieceHit = 0;
+            for (int n = 0; n < nearCount; n++) {
+                long bit = 1L << near[n];
+                if (takenIdx[n] >= 0 && takenIdx[n] <= upTo) {
+                    pieceCover |= bit;
+                }
+                if (hitIdx[n] >= 0 && hitIdx[n] <= upTo) {
+                    pieceHit |= bit;
+                }
+            }
+        }
+
+        private static double minOf(double[] c, int k) {
+            return Math.min(Math.min(c[k], c[2 + k]), Math.min(c[4 + k], c[6 + k]));
+        }
+
+        private static double maxOf(double[] c, int k) {
+            return Math.max(Math.max(c[k], c[2 + k]), Math.max(c[4 + k], c[6 + k]));
         }
     }
 }

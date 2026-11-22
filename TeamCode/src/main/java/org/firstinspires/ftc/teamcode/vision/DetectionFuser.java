@@ -22,11 +22,12 @@ public final class DetectionFuser {
     }
 
     /**
-     * @param frames each frame's detections as {tx, ty} degrees
-     * @return each kept ball's mean {tx, ty, hits} (hits = frames it was seen in)
+     * @param frames each frame's detections as {tx, ty} degrees, optionally {tx, ty, confidence}
+     * @return each kept ball's mean {tx, ty, hits, confidence} (hits = frames it was seen in; confidence = the mean
+     *     of its detections', 0 if none given)
      */
     public static List<double[]> fuse(List<List<double[]>> frames, double matchDeg, int minHits) {
-        List<double[]> tracks = new ArrayList<>(); // {sumTx, sumTy, hits}
+        List<double[]> tracks = new ArrayList<>(); // {sumTx, sumTy, hits, sumConfidence}
         for (List<double[]> frame : frames) {
             int startTracks = tracks.size();
             List<double[]> pairs = new ArrayList<>(); // {distance, track, detection}
@@ -60,10 +61,11 @@ public final class DetectionFuser {
                 track[0] += frame.get(i)[0];
                 track[1] += frame.get(i)[1];
                 track[2] += 1;
+                track[3] += confidence(frame.get(i));
             }
             for (int i = 0; i < frame.size(); i++) {
                 if (!detUsed[i]) {
-                    tracks.add(new double[] {frame.get(i)[0], frame.get(i)[1], 1});
+                    tracks.add(new double[] {frame.get(i)[0], frame.get(i)[1], 1, confidence(frame.get(i))});
                 }
             }
         }
@@ -71,9 +73,13 @@ public final class DetectionFuser {
         int need = Math.max(1, minHits);
         for (double[] track : tracks) {
             if (track[2] >= need) {
-                balls.add(new double[] {track[0] / track[2], track[1] / track[2], track[2]});
+                balls.add(new double[] {track[0] / track[2], track[1] / track[2], track[2], track[3] / track[2]});
             }
         }
         return balls;
+    }
+
+    private static double confidence(double[] detection) {
+        return detection.length > 2 ? detection[2] : 0;
     }
 }
