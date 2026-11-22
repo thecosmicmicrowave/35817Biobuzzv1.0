@@ -80,6 +80,7 @@ public class FloorPickupSimTest {
         double[][] points;
         double[][] covered;
         int[] scan;
+        String[] watchLines;
         int[] stages;
         double[][] lastCovered;
 
@@ -142,6 +143,7 @@ public class FloorPickupSimTest {
         Object savedScan = AutoSimTest.swapIn(FloorPickupSim.SCAN_KEY, null);
         Object savedStages = AutoSimTest.swapIn(FloorPickupSim.STAGES_KEY, null);
         Object savedLast = AutoSimTest.swapIn(FloorPickupSim.LAST_COVERED_KEY, null);
+        Object savedWatch = AutoSimTest.swapIn(FloorPickupSim.WATCH_KEY, null);
         OpModeRunResult result;
         try {
             result = watch.sim.runner(sim, dt -> watch.afterStep())
@@ -154,6 +156,7 @@ public class FloorPickupSimTest {
             watch.scan = (int[]) OpMode.blackboard.get(FloorPickupSim.SCAN_KEY);
             watch.stages = (int[]) OpMode.blackboard.get(FloorPickupSim.STAGES_KEY);
             watch.lastCovered = (double[][]) OpMode.blackboard.get(FloorPickupSim.LAST_COVERED_KEY);
+            watch.watchLines = (String[]) OpMode.blackboard.get(FloorPickupSim.WATCH_KEY);
         } finally {
             AutoSimTest.putBack(StepMarks.SINK_KEY, savedSteps);
             AutoSimTest.putBack(FloorPickupSim.ROUTE_KEY, savedRoute);
@@ -163,6 +166,7 @@ public class FloorPickupSimTest {
             AutoSimTest.putBack(FloorPickupSim.SCAN_KEY, savedScan);
             AutoSimTest.putBack(FloorPickupSim.STAGES_KEY, savedStages);
             AutoSimTest.putBack(FloorPickupSim.LAST_COVERED_KEY, savedLast);
+            AutoSimTest.putBack(FloorPickupSim.WATCH_KEY, savedWatch);
         }
         StringBuilder where = new StringBuilder();
         if (watch.route != null) {
@@ -180,7 +184,70 @@ public class FloorPickupSimTest {
         System.out.printf(Locale.US, "%s: scan looks %s, balls seen %s, drive began %.2f s after start%n",
                 sim.getSimpleName(), watch.scan == null ? "?" : String.valueOf(watch.scan[0]),
                 watch.scan == null ? "?" : String.valueOf(watch.scan[1]), driveBegan(watch, start));
+        System.out.printf(Locale.US, "%s: re-plans %s, peak turn rate before the drive %.0f deg/s, camera: %s%n",
+                sim.getSimpleName(), watch.scan == null || watch.scan.length < 3 ? "?" : String.valueOf(watch.scan[2]),
+                peakTurnBeforeDrive(watch, start),
+                watch.watchLines == null ? "?" : String.join(" | ", watch.watchLines));
         return watch;
+    }
+
+    /** |turn rate| (deg/s) around sample i, from its neighbours. */
+    private static double turnRateAt(Watch watch, int i) {
+        int a = Math.max(0, i - 1);
+        int b = Math.min(watch.samples.size() - 1, i + 1);
+        double dt = watch.samples.get(b)[3] - watch.samples.get(a)[3];
+        return dt <= 0 ? 0 : angleDeg(watch.samples.get(b)[2], watch.samples.get(a)[2]) / dt;
+    }
+
+    private static int driveBeganIndex(Watch watch, double[] start) {
+        for (int i = 0; i < watch.samples.size(); i++) {
+            double[] s = watch.samples.get(i);
+            if (Math.hypot(s[0] - start[0], s[1] - start[1]) > MOVED_IN) {
+                return i;
+            }
+        }
+        return watch.samples.size();
+    }
+
+    private static double peakTurnBeforeDrive(Watch watch, double[] start) {
+        double peak = 0;
+        int end = driveBeganIndex(watch, start);
+        for (int i = 0; i < end; i++) {
+            peak = Math.max(peak, turnRateAt(watch, i));
+        }
+        return peak;
+    }
+
+    /**
+     * The longest stretch (s) the robot stood still (turning under 5 deg/s) between first turning more than 5 deg off
+     * the start heading and its last sample before the drive (or the sweep's end back at the start heading).
+     */
+    private static double longestStillDuringSweep(Watch watch, double[] start) {
+        int end = driveBeganIndex(watch, start);
+        int from = -1;
+        int to = -1;
+        for (int i = 0; i < end; i++) {
+            if (angleDeg(watch.samples.get(i)[2], start[2]) > 5) {
+                if (from < 0) {
+                    from = i;
+                }
+                to = i;
+            }
+        }
+        double longest = 0;
+        double stillSince = Double.NaN;
+        for (int i = Math.max(0, from); i <= to && from >= 0; i++) {
+            double t = watch.samples.get(i)[3];
+            if (turnRateAt(watch, i) < 5) {
+                if (Double.isNaN(stillSince)) {
+                    stillSince = t;
+                }
+                longest = Math.max(longest, t - stillSince);
+            } else {
+                stillSince = Double.NaN;
+            }
+        }
+        return longest;
     }
 
     /** Seconds from the active start to the first tick MOVED_IN from the start position (looks and turns before). */
@@ -237,8 +304,9 @@ public class FloorPickupSimTest {
         for (double[] b : watch.covered) {
             int i = indexOf(balls, b);
             assertTrue(name + ": planned ball not on the field", i >= 0);
-            sweeps.append(taken[i] ? String.format(Locale.US, " (%.1f, %.1f) taken, %.2f in inside the opening;", b[0],
-                    b[1], margin[i]) : String.format(Locale.US, " (%.1f, %.1f) MISSED;", b[0], b[1]));
+            sweeps.append(taken[i] ? String.format(Locale.US, " (%.1f, %.1f) taken, %.2f in inside the opening, seen"
+                    + " %.2f in off;", balls[i][0], balls[i][1], margin[i], Math.hypot(b[0] - balls[i][0],
+                    b[1] - balls[i][1])) : String.format(Locale.US, " (%.1f, %.1f) MISSED;", b[0], b[1]));
         }
         System.out.println(name + ": true-track intake:" + sweeps + (bump == null ? " no bumps" : " " + bump));
         for (double[] b : watch.covered) {
@@ -332,14 +400,25 @@ public class FloorPickupSimTest {
         assertEquals(name + ": ticks on the hive frame (" + watch.firstBad + ")", 0, watch.ticksOnFrame);
     }
 
+    /**
+     * The field ball a planned ball is (nearest within SEEN_TOL_IN): the plan holds where the camera placed each ball,
+     * fused from frames taken while the robot moved, not the exact field position.
+     */
     private static int indexOf(double[][] balls, double[] b) {
+        int best = -1;
+        double bestD = SEEN_TOL_IN;
         for (int i = 0; i < balls.length; i++) {
-            if (Math.abs(balls[i][0] - b[0]) < 1e-6 && Math.abs(balls[i][1] - b[1]) < 1e-6) {
-                return i;
+            double d = Math.hypot(balls[i][0] - b[0], balls[i][1] - b[1]);
+            if (d <= bestD) {
+                bestD = d;
+                best = i;
             }
         }
-        return -1;
+        return best;
     }
+
+    /** How far a seen ball may be from its true spot, inches (the capture-time placement must be this good). */
+    private static final double SEEN_TOL_IN = 1.0;
 
     private static double angleDeg(double a, double b) {
         return Math.abs(Math.toDegrees(Math.atan2(Math.sin(a - b), Math.cos(a - b))));
@@ -394,12 +473,89 @@ public class FloorPickupSimTest {
         assertDroveTheCurve("Scan", watch, FloorPickupSim.Scan.BALLS, watch.covered.length);
     }
 
+    /** The old flow stood still this long after each scan turn (settle + SETTLE_MS 150 ms + a look). */
+    private static final double MAX_STILL_IN_SWEEP_S = 0.1;
+
+    @Test
+    public void withCameraLatencyTheSweepSeesTheSideBallsWithoutStopping() {
+        Watch watch = run(FloorPickupSim.ScanCamera.class, FloorPickupSim.Scan.START);
+        assertNotNull("pickUp reported no scan", watch.scan);
+        // The left balls come into view near the end of the left leg; with the camera's latency and two frames needed,
+        // they may be confirmed only once the right leg has begun (3 looks), where the sweep then stops early.
+        assertTrue("looks " + watch.scan[0], watch.scan[0] >= 2 && watch.scan[0] <= 3);
+        assertEquals("balls seen", 4, watch.scan[1]);
+        double still = longestStillDuringSweep(watch, FloorPickupSim.Scan.START);
+        System.out.printf(Locale.US, "ScanCamera: longest stop during the sweep %.2f s%n", still);
+        assertTrue("stood still " + still + " s mid-sweep", still <= MAX_STILL_IN_SWEEP_S);
+        assertDroveTheCurve("ScanCamera", watch, FloorPickupSim.Scan.BALLS, 4);
+    }
+
+    @Test
+    public void withCameraLatencyTheFullSweepFindsTheBallsWithoutStopping() {
+        Watch watch = run(FloorPickupSim.MainCamera.class, FloorPickupSim.START);
+        double still = longestStillDuringSweep(watch, FloorPickupSim.START);
+        System.out.printf(Locale.US, "MainCamera: longest stop during the sweep %.2f s%n", still);
+        assertTrue("stood still " + still + " s mid-sweep", still <= MAX_STILL_IN_SWEEP_S);
+        assertDroveTheCurve("MainCamera", watch, FloorPickupSim.BALLS, 3);
+    }
+
+    @Test
+    public void placingFramesWithThePoseWhenReadWouldPutSweptBallsOff() {
+        // Control for the capture-time rule: the same camera, but frames placed with the pose at the read (the old
+        // rule). Some balls are then seen far from where they are, so the sim above is not passing by accident.
+        Watch watch = run(FloorPickupSim.ScanCameraOldRule.class, FloorPickupSim.Scan.START);
+        assertNotNull(watch.covered);
+        double worst = 0;
+        for (double[] b : watch.covered) {
+            double nearest = Double.MAX_VALUE;
+            for (double[] t : FloorPickupSim.Scan.BALLS) {
+                nearest = Math.min(nearest, Math.hypot(t[0] - b[0], t[1] - b[1]));
+            }
+            worst = Math.max(worst, nearest);
+        }
+        System.out.printf(Locale.US, "ScanCameraOldRule: worst planned ball %.2f in from any real ball%n", worst);
+        assertTrue("old rule only " + worst + " in off", worst > 2 * SEEN_TOL_IN);
+    }
+
+    @Test
+    public void withTheCameraModelTheColumnAndTheStagesStillPass() {
+        assertDroveTheCurve("ColumnCamera", run(FloorPickupSim.ColumnCamera.class, FloorPickupSim.Column.START),
+                FloorPickupSim.Column.BALLS, 4);
+        Watch stages = run(FloorPickupSim.StagesCamera.class, FloorPickupSim.Stages.START);
+        assertDroveTheCurve("StagesCamera", stages, FloorPickupSim.Stages.BALLS, 4);
+    }
+
+    @Test
+    public void aBallSeenOnlyWhileDrivingIsAddedByARePlan() {
+        Watch watch = run(FloorPickupSim.Reveal.class, FloorPickupSim.Reveal.START);
+        assertNotNull("pickUp reported no scan", watch.scan);
+        assertTrue("re-plans " + watch.scan[2], watch.scan[2] >= 1);
+        assertTrue("re-plans " + watch.scan[2], watch.scan[2] <= 2);
+        assertDroveTheCurve("Reveal", watch, FloorPickupSim.Reveal.BALLS, 4);
+    }
+
     @Test
     public void pickUpTakesFourBallsInTwoStagesWhenOneCurveCannot() {
         Watch watch = run(FloorPickupSim.Stages.class, FloorPickupSim.Stages.START);
         System.out.println("Stages: " + watch.stages.length + " stage(s), takes " + watch.covered.length);
         assertEquals("stages", 2, watch.stages.length);
         assertDroveTheCurve("Stages", watch, FloorPickupSim.Stages.BALLS, 4);
+    }
+
+    @Test
+    public void lookingOverSeveralLoopsGivesTheSamePickup() {
+        Watch quick = run(FloorPickupSim.Stages.class, FloorPickupSim.Stages.START);
+        Watch slow = run(FloorPickupSim.SlowLookStages.class, FloorPickupSim.Stages.START);
+        assertEquals("looks", quick.scan[0], slow.scan[0]);
+        assertEquals("balls seen", quick.scan[1], slow.scan[1]);
+        assertEquals("stages", quick.stages.length, slow.stages.length);
+        assertEquals("aims", quick.route.length, slow.route.length);
+        assertEquals("balls taken", quick.covered.length, slow.covered.length);
+        for (int i = 0; i < quick.covered.length; i++) {
+            assertEquals(quick.covered[i][0], slow.covered[i][0], 1e-9);
+            assertEquals(quick.covered[i][1], slow.covered[i][1], 1e-9);
+        }
+        assertDroveTheCurve("SlowLookStages", slow, FloorPickupSim.Stages.BALLS, 4);
     }
 
     @Test

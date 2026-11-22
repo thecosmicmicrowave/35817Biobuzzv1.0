@@ -31,12 +31,14 @@ import dev.nextftc.robot.opmode.NextTeleop;
  * (PRACTICE_X, PRACTICE_Y, PRACTICE_HEADING_DEG), far from every virtual wall and the hive frame, so balls laid out
  * on the tiles in front of it plan a route. Put balls 15-50 in in front of the robot.
  * <p>
- * Gamepad 1, after PLAY: A = run FloorCommands.pickUp(robot, MAX_BALLS) (wait still, look, scan left/right if
- * short of balls, plan, one smooth intaking drive sweeping the balls into the intake). The idle preview is one look
+ * Gamepad 1, after PLAY: A = run FloorCommands.pickUp(robot, MAX_BALLS) (wait still, look, sweep left/right while
+ * looking if short of balls, plan, one smooth intaking drive sweeping the balls into the intake, still looking and
+ * re-planning if it sees more on the way; "run camera" lines show its frames, blurred skips and balls). The pickup
+ * records its own pose history every loop. The idle preview is one look
  * straight ahead; it never turns the robot. B = stop it (holds where it is, intake off). Y = reset the pose to the
  * practice pose (carry the robot back to its starting spot first). In INIT and between runs the planned curve is drawn
- * live (a look per loop, so the loop is slow while idle). Nothing else moves: the turret holds at center and the
- * flywheel is off.
+ * live (looks run back to back, one camera read per loop, so the loop stays fast). Nothing else moves: the turret
+ * holds at center and the flywheel is off.
  */
 @Configurable
 @NextTeleop(name = "Floor Pickup Test", group = "test")
@@ -73,6 +75,8 @@ public class FloorPickupTest extends NextOpMode {
     private long runEndMs;
     private boolean wasRunning;
     private List<FloorBall> previewSeen = Collections.emptyList();
+    private BallFinder.Look previewLook;
+    private Pose previewPose;
     private BallPlan previewCurve = BallPlan.EMPTY;
     private double previewPlanMs;
     private List<String> previewReasons = Collections.emptyList();
@@ -163,9 +167,24 @@ public class FloorPickupTest extends NextOpMode {
 
     /** One look + plan from the current pose, for the drawing only (the run does its own look when A is pressed). */
     private void preview() {
-        Pose pose = robot.pose();
-        BallFinder finder = robot.balls();
-        previewSeen = finder.look(pose);
+        // One look spread over loops (one camera read a loop, no sleeping); plan once each look finishes, then start
+        // the next. Telemetry and drawing show the last finished look.
+        if (previewLook == null) {
+            previewPose = robot.pose();
+            previewLook = robot.balls().startLook(previewPose);
+        }
+        List<FloorBall> seen;
+        try {
+            seen = previewLook.poll();
+        } catch (RuntimeException e) {
+            seen = Collections.emptyList();
+        }
+        if (seen == null) {
+            return;
+        }
+        previewLook = null;
+        Pose pose = previewPose;
+        previewSeen = seen;
         long t0 = System.nanoTime();
         previewCurve = BallPicker.plan(pose, previewSeen, robot.alliance(), MAX_BALLS);
         previewCurve.samples();
@@ -240,9 +259,13 @@ public class FloorPickupTest extends NextOpMode {
         if (run != null) {
             long end = running ? System.currentTimeMillis() : runEndMs;
             tele.add("last run", String.format(Locale.US, "%.1f s, %d look(s) saw %d, takes %d with %d path(s),"
-                    + " planned in %.1f ms", (end - runStartMs) / 1000.0, FloorCommands.lastScanLooks(),
-                    FloorCommands.lastSeen().size(), FloorCommands.lastCovered().size(),
-                    FloorCommands.lastRoute().size(), FloorCommands.lastPlanMs()));
+                    + " planned in %.1f ms, %d re-plan(s) while driving", (end - runStartMs) / 1000.0,
+                    FloorCommands.lastScanLooks(), FloorCommands.lastSeen().size(), FloorCommands.lastCovered().size(),
+                    FloorCommands.lastRoute().size(), FloorCommands.lastPlanMs(), FloorCommands.lastReplans()));
+            int line = 0;
+            for (String camera : FloorCommands.lastWatchLines()) {
+                tele.detail("run camera " + (line++), camera);
+            }
             int i = 0;
             for (Pose target : FloorCommands.lastRoute()) {
                 tele.detail("aim " + (i++), String.format(Locale.US, "%.1f, %.1f, %.0f deg",

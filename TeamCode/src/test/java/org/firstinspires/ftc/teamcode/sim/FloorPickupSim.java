@@ -36,8 +36,10 @@ public class FloorPickupSim extends NextOpModeSim {
     public static final String END_KEY = "biobuzz.sim.floor.end";
     public static final String POINTS_KEY = "biobuzz.sim.floor.points";
     public static final String COVERED_KEY = "biobuzz.sim.floor.covered";
-    /** int[] {scan looks, merged balls seen}. */
+    /** int[] {scan looks, balls seen, plans switched to while driving}. */
     public static final String SCAN_KEY = "biobuzz.sim.floor.scan";
+    /** String[]: the camera watch's telemetry lines at the end. */
+    public static final String WATCH_KEY = "biobuzz.sim.floor.watch";
     /** int[]: aim points per stage. */
     public static final String STAGES_KEY = "biobuzz.sim.floor.stages";
     /** double[][]: the balls the last stage takes (x, y). */
@@ -104,6 +106,75 @@ public class FloorPickupSim extends NextOpModeSim {
         }
     }
 
+    /** The Limelight's timing: frames captured every CAMERA_FRAME_MS, reaching the code CAMERA_LATENCY_MS later. */
+    public static final double CAMERA_LATENCY_MS = 118;
+    public static final double CAMERA_FRAME_MS = 60;
+
+    /** Scan with the camera's latency and frame rate: the left balls are only seen mid-sweep, while turning. */
+    public static final class ScanCamera extends FloorPickupSim {
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, Scan.START, Scan.BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+        }
+    }
+
+    /** ScanCamera, but each frame placed with the pose when it is read (the old rule): balls seen mid-turn land off. */
+    public static final class ScanCameraOldRule extends FloorPickupSim {
+        @Override
+        protected NextOpMode create(Robot robot) {
+            Auto auto = new Auto(robot, Scan.START, Scan.BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+            auto.finder.captureIsPoll = true;
+            return auto;
+        }
+    }
+
+    /** Column with the camera's latency and frame rate (no sweep: the stationary first look only). */
+    public static final class ColumnCamera extends FloorPickupSim {
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, Column.START, Column.BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+        }
+    }
+
+    /** Stages with the camera's latency and frame rate. */
+    public static final class StagesCamera extends FloorPickupSim {
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, Stages.START, Stages.BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+        }
+    }
+
+    /** The main layout (both sides swept, then back) with the camera's latency and frame rate. */
+    public static final class MainCamera extends FloorPickupSim {
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+        }
+    }
+
+    /**
+     * Balls only visible mid-sweep and one revealed mid-drive, with the camera's latency: from START two balls are in
+     * view ahead, one is 40 deg right (seen only while sweeping right), and one far up the field is past the camera's
+     * range until the robot has driven toward it. The first plan takes three; the far one is added while driving.
+     */
+    public static final class Reveal extends FloorPickupSim {
+        public static final double[] START = {110, 30, Math.PI / 2};
+        public static final double[][] BALLS = {{108, 50}, {113, 66}, {122, 48}, {111, 110}, {60, 30}};
+
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
+        }
+    }
+
+    /** Stages with a camera whose every look takes several loops (as the Limelight's incremental look does). */
+    public static final class SlowLookStages extends Stages {
+        @Override
+        protected NextOpMode create(Robot robot) {
+            return new Auto(robot, START, BALLS, true, 4);
+        }
+    }
+
     /** Stages with BallPicker.practice on (no virtual field), as Floor Pickup Test on practice tiles. */
     public static final class PracticeStages extends Stages {
         @Override
@@ -119,11 +190,26 @@ public class FloorPickupSim extends NextOpModeSim {
     }
 
     private static final class Auto extends MainAuto {
+        final FakeBallFinder finder;
 
         Auto(Robot robot, double[] start, double[][] balls, boolean cameraView) {
+            this(robot, start, balls, cameraView, 1);
+        }
+
+        Auto(Robot robot, double[] start, double[][] balls, boolean cameraView, int pollsPerLook) {
+            this(robot, start, balls, cameraView, pollsPerLook, 0, 0);
+        }
+
+        /** latencyMs / frameMs: the fake camera's capture-to-hub latency and frame period (0, 0 = instant). */
+        Auto(Robot robot, double[] start, double[][] balls, boolean cameraView, int pollsPerLook, double latencyMs,
+             double frameMs) {
             super(robot, Alliance.BLUE, new Pose(start[0], start[1], start[2]));
-            FakeBallFinder finder = new FakeBallFinder();
+            finder = new FakeBallFinder();
             finder.cameraView = cameraView;
+            finder.pollsPerLook = pollsPerLook;
+            finder.latencyMs = latencyMs;
+            finder.frameMs = frameMs;
+            finder.truePose = robot::pose;
             for (double[] b : balls) {
                 finder.balls.add(new FloorBall(b[0], b[1]));
             }
@@ -167,7 +253,9 @@ public class FloorPickupSim extends NextOpModeSim {
                 taken[i] = new double[] {covered.get(i).x, covered.get(i).y};
             }
             OpMode.blackboard.put(COVERED_KEY, taken);
-            OpMode.blackboard.put(SCAN_KEY, new int[] {FloorCommands.lastScanLooks(), FloorCommands.lastSeen().size()});
+            OpMode.blackboard.put(SCAN_KEY, new int[] {FloorCommands.lastScanLooks(), FloorCommands.lastSeen().size(),
+                    FloorCommands.lastReplans()});
+            OpMode.blackboard.put(WATCH_KEY, FloorCommands.lastWatchLines().toArray(new String[0]));
             List<Pose> points = FloorCommands.lastPathPoints();
             OpMode.blackboard.put(POINTS_KEY, toArray(points));
             if (!points.isEmpty()) {

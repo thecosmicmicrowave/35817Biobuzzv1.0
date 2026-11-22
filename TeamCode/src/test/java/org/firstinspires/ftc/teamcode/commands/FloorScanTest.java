@@ -115,6 +115,21 @@ public class FloorScanTest {
     }
 
     @Test
+    public void theSweepCountsTheBallsItIsGivenTowardEnough() {
+        FloorScan scan = new FloorScan(at(110, 30, 90));
+        List<FloorBall> two = java.util.Arrays.asList(new FloorBall(110, 50), new FloorBall(114, 60));
+        assertEquals(Math.toRadians(110), scan.next(Alliance.BLUE, 4, two), EPS);
+        assertEquals(1, scan.sides());
+        List<FloorBall> four = new java.util.ArrayList<>(two);
+        four.add(new FloorBall(100, 50));
+        four.add(new FloorBall(98, 60));
+        assertTrue(Double.isNaN(scan.next(Alliance.BLUE, 4, four)));
+        assertTrue(scan.turned());
+        assertTrue(scan.enough(Alliance.BLUE, 4, four));
+        assertFalse(scan.enough(Alliance.BLUE, 4, two));
+    }
+
+    @Test
     public void ballsOnTheOtherHalfDoNotCountTowardEnough() {
         FloorScan scan = new FloorScan(at(80, 30, 90));
         scan.look(at(80, 30, 90), finder(60, 50, 65, 60, 62, 70, 85, 80));
@@ -149,6 +164,49 @@ public class FloorScanTest {
         FloorScan high = new FloorScan(at(110, Field.SIZE_IN - 11.4, 0));
         high.look(at(110, Field.SIZE_IN - 11.4, 0), finder());
         assertEquals(Math.toRadians(-20), high.next(Alliance.BLUE, 4), EPS);
+    }
+
+    @Test
+    public void aLookSpreadOverPollsMergesTheSameAsABlockingOne() {
+        FloorScan blocking = new FloorScan(at(110, 30, 90));
+        blocking.look(at(110, 30, 90), finder(115, 55));
+        blocking.look(at(110, 30, 110), finder(115.8, 55.6, 96, 52));
+
+        FloorScan spread = new FloorScan(at(110, 30, 90));
+        FakeBallFinder first = finder(115, 55);
+        first.pollsPerLook = 3;
+        spread.startLook(at(110, 30, 90), first);
+        assertFalse(spread.pollLook());
+        assertFalse(spread.pollLook());
+        assertTrue(spread.pollLook());
+        assertTrue(spread.pollLook());
+        FakeBallFinder second = finder(115.8, 55.6, 96, 52);
+        second.pollsPerLook = 2;
+        spread.startLook(at(110, 30, 110), second);
+        assertFalse(spread.pollLook());
+        assertTrue(spread.pollLook());
+
+        assertEquals(blocking.looks(), spread.looks());
+        assertEquals(blocking.balls().size(), spread.balls().size());
+        for (int i = 0; i < blocking.balls().size(); i++) {
+            assertEquals(blocking.balls().get(i).x, spread.balls().get(i).x, EPS);
+            assertEquals(blocking.balls().get(i).y, spread.balls().get(i).y, EPS);
+        }
+    }
+
+    @Test
+    public void aSpreadLookThatThrowsIsDoneAndKeepsTheOtherBalls() {
+        FloorScan scan = new FloorScan(at(110, 30, 90));
+        scan.startLook(at(110, 30, 90), finder(110, 50));
+        assertTrue(scan.pollLook());
+        FakeBallFinder bad = finder(120, 60);
+        bad.throwOnLook = true;
+        bad.pollsPerLook = 2;
+        scan.startLook(at(110, 30, 110), bad);
+        assertFalse(scan.pollLook());
+        assertTrue(scan.pollLook());
+        assertEquals(1, scan.balls().size());
+        assertEquals(2, scan.looks());
     }
 
     @Test

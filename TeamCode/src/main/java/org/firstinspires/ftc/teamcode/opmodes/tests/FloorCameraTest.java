@@ -16,6 +16,7 @@ import org.firstinspires.ftc.teamcode.vision.BallPlan;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 import org.firstinspires.ftc.teamcode.vision.LimelightBallFinder;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -44,6 +45,10 @@ public class FloorCameraTest extends NextOpMode {
 
     private final Robot robot;
     private final RobotTelemetry tele;
+    private BallFinder.Look look;
+    private Pose lookPose;
+    private List<FloorBall> seen = new ArrayList<>();
+    private BallPlan route = BallPlan.EMPTY;
 
     public FloorCameraTest(Robot robot) {
         super(robot, BulkReadHook.INSTANCE, robot.initCheck());
@@ -94,11 +99,34 @@ public class FloorCameraTest extends NextOpMode {
         return BallGeometry.pitchForDistance(best[1], lensForward);
     }
 
+    /**
+     * One look spread over loops (one camera read a loop, no sleeping); plan once each look finishes, then start the
+     * next. Shows the last finished look.
+     */
+    private void lookOn(BallFinder finder) {
+        if (look == null) {
+            lookPose = robot.pose();
+            look = finder.startLook(lookPose);
+        }
+        List<FloorBall> got;
+        try {
+            got = look.poll();
+        } catch (RuntimeException e) {
+            got = new ArrayList<>();
+        }
+        if (got == null) {
+            return;
+        }
+        look = null;
+        seen = got;
+        route = BallPicker.plan(lookPose, seen, robot.alliance(), BallPicker.MAX_BALLS);
+        route.samples();
+    }
+
     private void show() {
         Pose pose = robot.pose();
         BallFinder finder = robot.balls();
-        List<FloorBall> seen = finder.look(pose);
-        BallPlan route = BallPicker.plan(pose, seen, robot.alliance(), BallPicker.MAX_BALLS);
+        lookOn(finder);
         double pitch = suggestedPitch(finder);
         if (gamepad1.xWasPressed() && !Double.isNaN(pitch)) {
             BallGeometry.CAM_PITCH_DOWN_DEG = pitch;

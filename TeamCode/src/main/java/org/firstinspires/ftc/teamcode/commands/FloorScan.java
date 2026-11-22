@@ -35,9 +35,13 @@ final class FloorScan {
     /** The look each ball was last placed by. */
     private final List<Integer> lookOf = new ArrayList<>();
     private int looks;
+    private BallFinder.Look pending;
+    private Pose pendingPose;
+    private int pendingLook;
     private int side = LEFT;
     private double heading;
     private boolean turned;
+    private int sides;
 
     FloorScan(Pose start) {
         home = start;
@@ -53,6 +57,45 @@ final class FloorScan {
         } catch (RuntimeException e) {
             return;
         }
+        add(seen, pose, look);
+    }
+
+    /**
+     * Start the same look spread over loops: poll it with pollLook() once per loop until that returns true. A start
+     * that fails is a finished look that adds nothing.
+     */
+    void startLook(Pose pose, BallFinder finder) {
+        pendingLook = looks++;
+        pendingPose = pose;
+        try {
+            pending = finder.startLook(pose);
+        } catch (RuntimeException e) {
+            pending = null;
+        }
+    }
+
+    /** One poll of the look started by startLook(); never blocks. True once it is done (its balls merged in). */
+    boolean pollLook() {
+        if (pending == null) {
+            return true;
+        }
+        List<FloorBall> seen;
+        try {
+            seen = pending.poll();
+        } catch (RuntimeException e) {
+            pending = null;
+            return true;
+        }
+        if (seen == null) {
+            return false;
+        }
+        pending = null;
+        add(seen, pendingPose, pendingLook);
+        return true;
+    }
+
+    /** Merge one look's balls (seen from pose) into the balls so far. */
+    private void add(List<FloorBall> seen, Pose pose, int look) {
         if (seen == null) {
             return;
         }
@@ -99,23 +142,18 @@ final class FloorScan {
         return home;
     }
 
-    private int onOurHalf(Alliance alliance) {
-        int n = 0;
-        for (FloorBall b : balls) {
-            if (BallPicker.ballOnOurHalf(alliance, b.x)) {
-                n++;
-            }
-        }
-        return n;
-    }
-
     /**
      * The heading (radians) to turn to for the next look, or NaN when the scan is over: enough balls on our half, both
      * sides done, or the remaining sides unsafe to turn to from the current heading.
      */
     double next(Alliance alliance, int maxBalls) {
+        return next(alliance, maxBalls, balls);
+    }
+
+    /** next() with "enough" counted over these balls (the pickup's continuous watch) instead of this scan's looks. */
+    double next(Alliance alliance, int maxBalls, List<FloorBall> seen) {
         while (side != DONE) {
-            if (onOurHalf(alliance) >= maxBalls) {
+            if (enough(alliance, maxBalls, seen)) {
                 side = DONE;
                 break;
             }
@@ -125,9 +163,26 @@ final class FloorScan {
             if (BallPicker.turnClear(home.x(), home.y(), heading, target)) {
                 heading = target;
                 turned = true;
+                sides++;
                 return target;
             }
         }
         return Double.NaN;
+    }
+
+    /** Sides turned to so far. */
+    int sides() {
+        return sides;
+    }
+
+    /** At least maxBalls of these balls are on our half. */
+    boolean enough(Alliance alliance, int maxBalls, List<FloorBall> seen) {
+        int n = 0;
+        for (FloorBall b : seen) {
+            if (BallPicker.ballOnOurHalf(alliance, b.x)) {
+                n++;
+            }
+        }
+        return n >= maxBalls;
     }
 }

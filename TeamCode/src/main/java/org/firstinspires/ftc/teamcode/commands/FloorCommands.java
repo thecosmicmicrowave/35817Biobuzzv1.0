@@ -41,16 +41,36 @@ public final class FloorCommands {
     public static double STOP_SPEED_IN_S = 1.0;
     /** ...or after waiting this long. */
     public static double STOP_WAIT_MS = 400;
-    /** Before planning, turn in place this far each way and look again if the start heading did not show enough. */
+    /** Before planning, sweep in place this far each way, looking all the time, if the start heading showed too few. */
     public static boolean SCAN_ENABLED = true;
-    /** Scan turn each way, degrees. */
+    /** Scan sweep each way, degrees. */
     public static double SCAN_DEG = 30;
-    /** Balls from different looks closer than this are the same ball (two balls are at least 2.8 in apart). */
+    /**
+     * Balls from different blocking looks closer than this are the same ball (FloorScan.look); while re-planning, a
+     * ball farther than this from every ball known at the last plan is a new ball.
+     */
     public static double SCAN_MERGE_IN = 4;
-    /** ...and turning slower than this (deg/s): a look while still rotating places balls at the wrong angle. */
+    /** ...and turning slower than this (deg/s) before the first look. */
     public static double STOP_TURN_DEG_S = 5;
-    /** After each scan turn has settled, wait this long more before the look (the camera's frames catch up). */
-    public static double SETTLE_MS = 150;
+    /**
+     * Sweep turn rate cap, deg/s. Pedro 3.0.2's follower has no turn-rate limit (only translational constraints), so
+     * the sweep moves its hold heading at this rate each loop. Kept under BallTracker.MAX_LOOK_TURN_DEG_S so the
+     * sweep's frames are not dropped as blurred.
+     */
+    public static double SWEEP_MAX_DEG_S = 75;
+    /** While driving, look for a better plan at most this often (and at each stage end), ms. */
+    public static double REPLAN_MIN_MS = 500;
+    /** Most plan switches per pickup. */
+    public static int MAX_REPLANS = 2;
+    /** A planned ball whose seen position moved more than this (inches) also asks for a re-plan check. */
+    public static double REPLAN_SHIFT_IN = 2;
+
+    /** The heading (radians) moving from `from` toward `to` the short way at rateDegS for elapsedS, stopping at `to`. */
+    static double rampHeading(double from, double to, double elapsedS, double rateDegS) {
+        double d = MathUtil.wrapRadians(to - from);
+        double step = Math.toRadians(rateDegS) * Math.max(0, elapsedS);
+        return Math.abs(d) <= step ? from + d : from + Math.signum(d) * step;
+    }
 
     /** Slower than STOP_SPEED_IN_S and turning slower than STOP_TURN_DEG_S. */
     static boolean stopped(Velocity v) {
@@ -70,60 +90,36 @@ public final class FloorCommands {
     private static double lastPlanMs = 0;
     private static int lastScanLooks = 0;
     private static List<String> lastReasons = Collections.emptyList();
+    private static int lastReplans = 0;
+    private static List<String> lastWatchLines = Collections.emptyList();
 
     private FloorCommands() {
     }
 
     /**
-     * Wait until the robot is nearly stopped and look. If that shows fewer than maxBalls balls on our half (and
-     * SCAN_ENABLED), turn in place SCAN_DEG left, settle and look, then SCAN_DEG right, settle and look (a side whose
-     * turn is unsafe is skipped; the scan stops once maxBalls are seen), then turn back to the start heading and
-     * settle (see FloorScan). Then plan from the live pose with every ball seen, and drive one curve that sweeps the
-     * chosen balls into the intake (through a few aim points; a column ahead is one pass), intake leading, turning in
-     * place first only when the first aim is far off the robot's heading. Built step by step as it runs: no pollen
-     * seen on our half (or no camera) = ends after the looks.
+     * Wait until the robot is nearly stopped, then look the whole time (FloorPickup): every camera frame is placed with
+     * the robot pose at its capture time (a pose history recorded every loop) and fused in field inches. The first
+     * look is the stationary one (LimelightBallFinder.FRAMES frames or LOOK_TIMEOUT_MS). If it shows fewer than
+     * maxBalls on our half (and SCAN_ENABLED), sweep in place without stopping, looking all the way: to SCAN_DEG left,
+     * then to SCAN_DEG right, at most SWEEP_MAX_DEG_S (a side whose turn is unsafe is skipped), then a plain turn back
+     * to the start heading. The sweep stops as soon as maxBalls are seen (then turns straight back). Then plan from the
+     * live position at the start heading with every ball seen and drive it (one curve, or a few stages), intake
+     * running throughout, still looking: a ball seen only now (or a planned ball
+     * that moved) may switch to a new plan from the live pose (see Replanner: at most every REPLAN_MIN_MS or at a
+     * stage end, at most MAX_REPLANS, only if it takes more balls; balls already taken count against maxBalls).
+     * No pollen seen on our half (or no camera) = ends after the looks.
      * <p>
      * maxBalls must be the hopper capacity still free: nothing here counts the balls already held.
      * <p>
-     * The whole chain is one path. If the robot gets stuck (AutoCommands.driveIntakingUnjam: slower than
-     * STUCK_SPEED_IN_PER_S for STUCK_MS, e.g. jammed on a ball), it gives up the WHOLE remaining chain, holds where it
-     * is and pickUp ends: the balls after the stuck point are not driven to and nothing re-plans. Re-run pickUp from
-     * the live pose if more balls are wanted.
+     * If the robot gets stuck in a stage (slower than AutoCommands.STUCK_SPEED_IN_PER_S for STUCK_MS, e.g. jammed on a
+     * ball), it gives up the WHOLE remaining plan, holds where it is and pickUp ends (no re-plan after that).
      * <p>
      * The robot ends near the curve's run-past end (or wherever it gave up), not at a known pose. Whatever runs after
      * pickUp must start from the live pose: build its path lazily (see {@link #driveFromHere}), never ahead of time,
      * or Pedro cuts a straight line from wherever the robot ended, possibly across the hive frame.
      */
     public static Command pickUp(Robot robot, int maxBalls) {
-        return waitStopped(robot).then(Commands.lazy(() -> {
-            FloorScan scan = new FloorScan(robot.pose());
-            scan.look(robot.pose(), robot.balls());
-            return scanOn(robot, scan, maxBalls);
-        }));
-    }
-
-    /**
-     * The rest of the scan from here (see FloorScan): turn in place to the next side, settle, look, repeat; then turn
-     * back to the start heading if the scan turned, settle, and plan from the live pose with every ball seen.
-     */
-    private static Command scanOn(Robot robot, FloorScan scan, int maxBalls) {
-        double next = SCAN_ENABLED ? scan.next(robot.alliance(), maxBalls) : Double.NaN;
-        if (Double.isNaN(next)) {
-            Command planAndDrive = Commands.lazy(() -> drive(robot, plan(robot.pose(), scan, robot.alliance(),
-                    maxBalls)));
-            if (!scan.turned()) {
-                return planAndDrive;
-            }
-            return AutoCommands.turnTo(robot, scan.home()).then(waitStopped(robot)).then(planAndDrive);
-        }
-        Pose home = scan.home();
-        return AutoCommands.turnTo(robot, new Pose(home.x(), home.y(), next))
-                .then(waitStopped(robot))
-                .then(Commands.waitMs(SETTLE_MS))
-                .then(Commands.lazy(() -> {
-                    scan.look(robot.pose(), robot.balls());
-                    return scanOn(robot, scan, maxBalls);
-                }));
+        return waitStopped(robot).then(Commands.lazy(() -> new FloorPickup(robot, maxBalls).command()));
     }
 
     /** A line from the live pose to target (built when it starts), driven and held there. */
@@ -151,7 +147,14 @@ public final class FloorCommands {
      * Records the telemetry (lastSeen = the merged balls, lastScanLooks, ...).
      */
     static BallPlan plan(Pose start, FloorScan scan, Alliance alliance, int maxBalls) {
-        List<FloorBall> seen = scan.balls();
+        return plan(start, scan.balls(), scan.looks(), alliance, maxBalls);
+    }
+
+    /**
+     * Plan from start over these balls (seen in `looks` looks); a planner failure is an empty curve so the auto
+     * carries on. Records the telemetry (lastSeen, lastScanLooks, ...; lastReplans back to 0).
+     */
+    static BallPlan plan(Pose start, List<FloorBall> seen, int looks, Alliance alliance, int maxBalls) {
         BallPlan curve = BallPlan.EMPTY;
         long planStart = System.nanoTime();
         try {
@@ -173,13 +176,47 @@ public final class FloorCommands {
         }
         lastSeen = seen;
         lastReasons = reasons;
-        lastScanLooks = scan.looks();
+        lastScanLooks = looks;
         lastRoute = curve.aims();
         lastStages = curve.stages();
         lastCovered = curve.covered();
         lastPathPoints = curve.samples();
         lastPlanMs = planMs;
+        lastReplans = 0;
         return curve;
+    }
+
+    /**
+     * Records a plan switched to while driving: lastStages / lastRoute / lastPathPoints are the new plan's (what is
+     * driven from now on), lastCovered every ball the pickup takes (taken before the switch, then the new plan's),
+     * lastSeen the balls seen now (no why-not reasons: not worked out while driving).
+     */
+    static void recordReplan(BallPlan plan, List<FloorBall> allCovered, List<FloorBall> seen, int replans,
+                             double planMs) {
+        plan.samples();
+        lastSeen = seen;
+        lastReasons = Collections.emptyList();
+        lastRoute = plan.aims();
+        lastStages = plan.stages();
+        lastCovered = allCovered;
+        lastPathPoints = plan.samples();
+        lastPlanMs = planMs;
+        lastReplans = replans;
+    }
+
+    /** Records the pickup's camera telemetry lines (the watch's summary, skip counts and balls). */
+    static void recordWatch(List<String> lines) {
+        lastWatchLines = lines;
+    }
+
+    /** Plans switched to while the last pickUp drove. */
+    public static int lastReplans() {
+        return lastReplans;
+    }
+
+    /** The last pickUp's camera lines: frames, skips (blurred, before the look, ...), one line per ball. */
+    public static List<String> lastWatchLines() {
+        return lastWatchLines;
     }
 
     /**
@@ -205,7 +242,7 @@ public final class FloorCommands {
     }
 
     /** One stage: its turn in place if any, then its curve with the stuck check; holds at the end (or where stuck). */
-    private static Command stage(Robot robot, BallCurve curve, boolean[] gaveUp) {
+    static Command stage(Robot robot, BallCurve curve, boolean[] gaveUp) {
         final Path path = path(curve);
         final long[] lastMoveMs = {0};
         List<Command> steps = new ArrayList<>();

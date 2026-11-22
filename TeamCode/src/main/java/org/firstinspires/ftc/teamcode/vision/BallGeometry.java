@@ -66,4 +66,26 @@ public final class BallGeometry {
         double s = Math.sin(robot.heading());
         return new FloorBall(robot.x() + bx * c - by * s, robot.y() + bx * s + by * c);
     }
+
+    /**
+     * The inverse of toField: the {tx, ty} degrees the camera on a robot at this pose sees the ball centre at, or null
+     * when the ball is not in front of the lens. No field-of-view or range check (the sim's fake camera does those).
+     */
+    public static double[] toAngles(FloorBall ball, Pose robot) {
+        double c = Math.cos(robot.heading());
+        double s = Math.sin(robot.heading());
+        double dx = ball.x - robot.x();
+        double dy = ball.y - robot.y();
+        double forward = dx * c + dy * s - CAM_FORWARD_IN;
+        double left = -dx * s + dy * c - CAM_LEFT_IN;
+        double down = CAM_HEIGHT_IN - BALL_RADIUS_IN;
+        double pitch = Math.toRadians(CAM_PITCH_DOWN_DEG);
+        // The ray (forward, left, -down) in the camera frame: x along the lens axis, z up.
+        double cx = forward * Math.cos(pitch) + down * Math.sin(pitch);
+        double cz = forward * Math.sin(pitch) - down * Math.cos(pitch);
+        if (cx <= 1e-9) {
+            return null;
+        }
+        return new double[] {Math.toDegrees(Math.atan(-left / cx)), Math.toDegrees(Math.atan(cz / cx))};
+    }
 }

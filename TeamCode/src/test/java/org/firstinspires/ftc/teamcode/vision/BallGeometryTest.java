@@ -153,4 +153,27 @@ public class BallGeometryTest {
         assertEquals(BallGeometry.CAM_FORWARD_IN + 30, ball.x, EPS);
         assertEquals(0, ball.y, EPS);
     }
+
+    @Test
+    public void toAnglesIsTheInverseOfToField() {
+        BallGeometry.CAM_LEFT_IN = 0.7;
+        Pose[] poses = {new Pose(0, 0, 0), new Pose(110, 30, Math.PI / 2), new Pose(92, 25, Math.toRadians(-37))};
+        double[][] angles = {{0, -5}, {12, -9}, {-20, -3}, {25, -15}, {-3, 4}};
+        for (Pose pose : poses) {
+            for (double[] a : angles) {
+                FloorBall ball = BallGeometry.toField(a[0], a[1], pose);
+                assertNotNull(ball);
+                double[] back = BallGeometry.toAngles(ball, pose);
+                assertNotNull(back);
+                assertEquals(a[0], back[0], 1e-9);
+                assertEquals(a[1], back[1], 1e-9);
+            }
+        }
+    }
+
+    @Test
+    public void aBallBehindTheLensHasNoAngles() {
+        assertNull(BallGeometry.toAngles(new FloorBall(-10, 0), new Pose(0, 0, 0)));
+        assertNull(BallGeometry.toAngles(new FloorBall(0, 30), new Pose(0, 0, 0)));
+    }
 }

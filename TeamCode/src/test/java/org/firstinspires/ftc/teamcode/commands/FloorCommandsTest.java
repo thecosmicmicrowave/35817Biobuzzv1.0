@@ -150,7 +150,22 @@ public class FloorCommandsTest {
     public void scanAndSettleDefaults() {
         assertEquals(30, FloorCommands.SCAN_DEG, 1e-9);
         assertEquals(5, FloorCommands.STOP_TURN_DEG_S, 1e-9);
-        assertEquals(150, FloorCommands.SETTLE_MS, 1e-9);
+        assertEquals(500, FloorCommands.REPLAN_MIN_MS, 1e-9);
+        assertEquals(2, FloorCommands.MAX_REPLANS);
+        // The sweep stays under the blur limit, so its frames are used.
+        assertTrue(FloorCommands.SWEEP_MAX_DEG_S < org.firstinspires.ftc.teamcode.vision.BallTracker.MAX_LOOK_TURN_DEG_S);
+    }
+
+    @Test
+    public void theSweepHeadingMovesAtTheCappedRateTheShortWay() {
+        double rate = 75;
+        assertEquals(0, FloorCommands.rampHeading(0, Math.toRadians(30), 0, rate), 1e-9);
+        assertEquals(Math.toRadians(15), FloorCommands.rampHeading(0, Math.toRadians(30), 0.2, rate), 1e-9);
+        assertEquals(Math.toRadians(30), FloorCommands.rampHeading(0, Math.toRadians(30), 1, rate), 1e-9);
+        assertEquals(Math.toRadians(-15), FloorCommands.rampHeading(0, Math.toRadians(-60), 0.2, rate), 1e-9);
+        // Across the wrap: 170 to -170 is 20 deg left, not 340 right.
+        double h = FloorCommands.rampHeading(Math.toRadians(170), Math.toRadians(-170), 0.1, rate);
+        assertEquals(177.5, Math.toDegrees(h), 1e-9);
     }
 
     @Test
