@@ -29,8 +29,9 @@ public final class LimelightBallFinder implements BallFinder {
     /** Detector confidence cutoff (Hive Vision suggests 0.30-0.40 on the dashboard; far balls score low). */
     public static double MIN_CONFIDENCE = 0.35;
     public static int FRAMES = 5;
-    public static double LOOK_TIMEOUT_MS = 300;
-    /** Results older than this are skipped. */
+    /** The neural detector is slow (often 100+ ms capture to hub, ~10-20 fps): room for MIN_FRAMES fresh frames. */
+    public static double LOOK_TIMEOUT_MS = 600;
+    /** Results that sat on the Control Hub longer than this (getStaleness) are skipped. */
     public static double MAX_STALENESS_MS = 100;
     /** A box within this many degrees of a ball's mean angle in the next frame is the same ball. */
     public static double MATCH_DEG = 2.0;
@@ -51,12 +52,12 @@ public final class LimelightBallFinder implements BallFinder {
     }
 
     /**
-     * A result captured this long ago (ms), this long (ms) after look() began, was captured after the look began
-     * (within FRESH_SLACK_MS) and is no older than MAX_STALENESS_MS. Older frames may be from before the robot
-     * settled.
+     * Use a result only if it reached the hub recently (hub staleness within MAX_STALENESS_MS) and the camera captured
+     * it after look() began (capture age within elapsed + FRESH_SLACK_MS): older frames may be from before the robot
+     * settled. The capture age includes the camera's own latency, so it is not held to MAX_STALENESS_MS.
      */
-    static boolean fresh(double stalenessMs, double elapsedMs) {
-        return stalenessMs <= MAX_STALENESS_MS && stalenessMs <= elapsedMs + FRESH_SLACK_MS;
+    static boolean fresh(double hubStalenessMs, double captureAgeMs, double elapsedMs) {
+        return hubStalenessMs <= MAX_STALENESS_MS && captureAgeMs <= elapsedMs + FRESH_SLACK_MS;
     }
 
     private static final long POLL_SLEEP_MS = 5;
@@ -99,17 +100,32 @@ public final class LimelightBallFinder implements BallFinder {
         long deadline = began + (long) (LOOK_TIMEOUT_MS * 1e6);
         double lastStamp = Double.NaN;
         int frames = 0;
+        int stale = 0;
+        int beforeLook = 0;
+        int wrongPipeline = 0;
+        double latency = Double.NaN;
         try {
             while (frames < Math.max(1, FRAMES) && System.nanoTime() < deadline
                     && !Thread.currentThread().isInterrupted()) {
                 LLResult result = limelight.getLatestResult();
-                if (result == null || !fresh(captureAgeMs(result), (System.nanoTime() - began) / 1e6)
-                        || result.getTimestamp() == lastStamp) {
+                if (result == null || result.getTimestamp() == lastStamp) {
                     sleep();
                     continue;
                 }
                 lastStamp = result.getTimestamp();
+                double age = captureAgeMs(result);
+                latency = age - result.getStaleness();
+                if (!fresh(result.getStaleness(), age, (System.nanoTime() - began) / 1e6)) {
+                    if (result.getStaleness() > MAX_STALENESS_MS) {
+                        stale++;
+                    } else {
+                        beforeLook++;
+                    }
+                    sleep();
+                    continue;
+                }
                 if (result.getPipelineIndex() != PIPELINE) {
+                    wrongPipeline++;
                     // The camera fell back to another pipeline (reboot, web UI): switch back, skip this frame.
                     limelight.pipelineSwitch(PIPELINE);
                     continue;
@@ -135,6 +151,9 @@ public final class LimelightBallFinder implements BallFinder {
         lines.add(0, String.format(Locale.US, "%d frames, %d boxes -> %d balls%s", boxes.size(), detections,
                 fused.size(), boxes.size() < MIN_FRAMES
                         ? String.format(Locale.US, " (too few frames: need %d)", MIN_FRAMES) : ""));
+        lines.add(1, String.format(Locale.US, "skipped: %d from before the look, %d stale on hub, %d wrong pipeline;"
+                + " camera latency %s", beforeLook, stale, wrongPipeline,
+                Double.isNaN(latency) ? "no result" : String.format(Locale.US, "%.0f ms", latency)));
         double farthest = -1;
         for (double[] angle : fused) {
             FloorBall ball = BallGeometry.toField(angle[0], angle[1], robotPose);

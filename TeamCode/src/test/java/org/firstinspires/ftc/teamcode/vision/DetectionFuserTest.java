@@ -123,14 +123,21 @@ public class DetectionFuserTest {
 
     @Test
     public void onlyFramesCapturedAfterTheLookBeganAreUsed() {
-        // A result 5 ms old at the start of the look: captured before it (the slack is 10 ms) - fine.
-        assertTrue(LimelightBallFinder.fresh(5, 0));
-        // 50 ms old only 10 ms into the look: taken before the look began (maybe still turning).
-        assertTrue(!LimelightBallFinder.fresh(50, 10));
-        // 50 ms old 60 ms in: captured during the look.
-        assertTrue(LimelightBallFinder.fresh(50, 60));
-        // Never older than MAX_STALENESS_MS.
-        assertTrue(!LimelightBallFinder.fresh(150, 400));
+        // fresh(hub staleness, capture age, ms into the look)
+        // A result captured 5 ms ago at the start of the look: within the 10 ms slack - fine.
+        assertTrue(LimelightBallFinder.fresh(2, 5, 0));
+        // Captured 50 ms ago only 10 ms into the look: taken before the look began (maybe still turning).
+        assertTrue(!LimelightBallFinder.fresh(5, 50, 10));
+        // Captured 50 ms ago, 60 ms in: captured during the look.
+        assertTrue(LimelightBallFinder.fresh(5, 50, 60));
+        // A result that sat on the hub longer than MAX_STALENESS_MS is skipped.
+        assertTrue(!LimelightBallFinder.fresh(150, 150, 400));
+    }
+
+    @Test
+    public void aSlowNeuralFrameCapturedDuringTheLookIsUsed() {
+        // Neural detector: ~120 ms from capture to the hub, 5 ms on the hub. Captured 30 ms after the look began.
+        assertTrue(LimelightBallFinder.fresh(5, 125, 155));
     }
 
     @Test
