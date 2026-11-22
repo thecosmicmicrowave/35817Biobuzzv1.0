@@ -97,7 +97,9 @@ public class DetectionFuserTest {
         assertEquals(2, balls.size());
         double[] a = balls.get(0)[0] < 0 ? balls.get(0) : balls.get(1);
         double[] b = balls.get(0)[0] < 0 ? balls.get(1) : balls.get(0);
-        assertEquals(4, b.length);
+        // {tx, ty, hits, confidence, box rw, box rh} (Fix 8 added the box ratios; NaN here, no sizes given).
+        assertEquals(6, b.length);
+        assertTrue(Double.isNaN(b[4]) && Double.isNaN(b[5]));
         assertEquals(5, a[2], EPS);
         assertEquals(3, b[2], EPS);
         assertEquals(6.0, b[0], 1e-9);

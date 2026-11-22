@@ -66,17 +66,24 @@ public final class LimelightBallFinder implements BallFinder {
 
         /** The box's angular width, degrees (NaN if unknown). */
         final double widthDeg;
+        /** The box's angular height, degrees (NaN if unknown). */
+        final double heightDeg;
 
         Detection(String className, double tx, double ty, double confidence) {
-            this(className, tx, ty, confidence, Double.NaN);
+            this(className, tx, ty, confidence, Double.NaN, Double.NaN);
         }
 
         Detection(String className, double tx, double ty, double confidence, double widthDeg) {
+            this(className, tx, ty, confidence, widthDeg, Double.NaN);
+        }
+
+        Detection(String className, double tx, double ty, double confidence, double widthDeg, double heightDeg) {
             this.className = className;
             this.tx = tx;
             this.ty = ty;
             this.confidence = confidence;
             this.widthDeg = widthDeg;
+            this.heightDeg = heightDeg;
         }
     }
 
@@ -89,6 +96,25 @@ public final class LimelightBallFinder implements BallFinder {
      * side (the detector drew one box round both).
      */
     public static double WIDE_BOX_FACTOR = 1.6;
+    /** The Limelight 3A's vertical field of view, degrees. */
+    public static double VFOV_DEG = 42;
+    /** The detector pipeline's image height, pixels (LLResult does not report it). */
+    public static double IMAGE_HEIGHT_PX = 480;
+    /**
+     * A box taller than this many times one ball's expected angular size at its range is two balls, one behind the
+     * other along the line of sight.
+     */
+    public static double TALL_BOX_FACTOR = 1.6;
+    /**
+     * A box whose width ratio x height ratio (each against one ball's expected angular size) reaches this is two
+     * balls: a pair touching at an angle is only moderately wider AND taller than one ball.
+     */
+    public static double AREA_FACTOR = 1.8;
+
+    /** split() output, index 5: one ball; split because wide (rw at least WIDE_BOX_FACTOR); split by tall/area. */
+    static final int ONE = 0;
+    static final int WIDE = 1;
+    static final int TALL_OR_AREA = 2;
 
     /**
      * The angular width (degrees) of a detector box from its corner points in pixels (DetectorResult
@@ -96,45 +122,114 @@ public final class LimelightBallFinder implements BallFinder {
      * IMAGE_WIDTH_PX. NaN with no corners.
      */
     static double boxWidthDeg(List<List<Double>> corners) {
+        return boxSpanDeg(corners, 0, IMAGE_WIDTH_PX, HFOV_DEG);
+    }
+
+    /** The angular height (degrees) of a detector box: as boxWidthDeg, on y over IMAGE_HEIGHT_PX and VFOV_DEG. */
+    static double boxHeightDeg(List<List<Double>> corners) {
+        return boxSpanDeg(corners, 1, IMAGE_HEIGHT_PX, VFOV_DEG);
+    }
+
+    /** The angle between the lowest and highest corner coordinate [axis] through a pinhole lens; NaN if unknown. */
+    private static double boxSpanDeg(List<List<Double>> corners, int axis, double imagePx, double fovDeg) {
         if (corners == null || corners.isEmpty()) {
             return Double.NaN;
         }
         double lo = Double.MAX_VALUE;
         double hi = -Double.MAX_VALUE;
         for (List<Double> c : corners) {
-            if (c == null || c.isEmpty() || c.get(0) == null) {
+            if (c == null || c.size() <= axis || c.get(axis) == null) {
                 return Double.NaN;
             }
-            lo = Math.min(lo, c.get(0));
-            hi = Math.max(hi, c.get(0));
+            lo = Math.min(lo, c.get(axis));
+            hi = Math.max(hi, c.get(axis));
         }
-        double half = IMAGE_WIDTH_PX / 2;
-        double f = half / Math.tan(Math.toRadians(HFOV_DEG / 2));
+        double half = imagePx / 2;
+        double f = half / Math.tan(Math.toRadians(fovDeg / 2));
         return Math.toDegrees(Math.atan((hi - half) / f) - Math.atan((lo - half) / f));
     }
 
     /**
-     * One detector box as tracker input {tx, ty, confidence}: one ball, or two side by side when the box is wider than
-     * WIDE_BOX_FACTOR x one ball's angular width at its range (2 atan(BALL_RADIUS_IN / distance from the lens, at the
-     * box centre)): then at tx -/+ a quarter of the box width, same ty. Never more than two. A box with no known
-     * width, or off the floor, is one ball.
+     * The angle (degrees) one ball spans seen at (tx, ty): 2 asin(BALL_RADIUS_IN / d), d the 3-D distance from the
+     * lens to the ball centre placed at the box centre by BallGeometry. A sphere looks round, so this is the expected
+     * width and height. NaN when the box centre is not on the floor in range.
      */
-    static List<double[]> split(double tx, double ty, double confidence, double widthDeg) {
-        List<double[]> out = new ArrayList<>();
-        if (Double.isFinite(widthDeg)) {
-            FloorBall b = BallGeometry.toField(tx, ty, new com.pedropathing.math.Pose(0, 0, 0));
-            if (b != null) {
-                double ground = Math.hypot(b.x - BallGeometry.CAM_FORWARD_IN, b.y - BallGeometry.CAM_LEFT_IN);
-                double d = Math.hypot(ground, BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
-                double one = 2 * Math.toDegrees(Math.atan(BallGeometry.BALL_RADIUS_IN / d));
-                if (widthDeg > WIDE_BOX_FACTOR * one) {
-                    out.add(new double[] {tx - widthDeg / 4, ty, confidence});
-                    out.add(new double[] {tx + widthDeg / 4, ty, confidence});
-                    return out;
-                }
-            }
+    static double oneBallDeg(double tx, double ty) {
+        FloorBall b = BallGeometry.toField(tx, ty, new Pose(0, 0, 0));
+        if (b == null) {
+            return Double.NaN;
         }
-        out.add(new double[] {tx, ty, confidence});
+        double ground = Math.hypot(b.x - BallGeometry.CAM_FORWARD_IN, b.y - BallGeometry.CAM_LEFT_IN);
+        double d = Math.hypot(ground, BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
+        return 2 * Math.toDegrees(Math.asin(Math.min(1, BallGeometry.BALL_RADIUS_IN / d)));
+    }
+
+    /** {rw, rh}: the box's width and height over one ball's expected angle at its range (NaN where unknown). */
+    static double[] boxRatios(double tx, double ty, double widthDeg, double heightDeg) {
+        return ratios(widthDeg, heightDeg, oneBallDeg(tx, ty));
+    }
+
+    private static double[] ratios(double widthDeg, double heightDeg, double one) {
+        return new double[] {widthDeg / one, heightDeg / one};
+    }
+
+    /** One detector box with a known width only (height unknown): see the full split(). */
+    static List<double[]> split(double tx, double ty, double confidence, double widthDeg) {
+        return split(tx, ty, confidence, widthDeg, Double.NaN);
+    }
+
+    /**
+     * One detector box as tracker input, each {tx, ty, confidence, rw, rh, kind}: rw, rh the box's ratios (boxRatios;
+     * both halves of a split box carry the whole box's), kind ONE, WIDE or TALL_OR_AREA.
+     * <ul>
+     * <li>Two balls if rw &gt;= WIDE_BOX_FACTOR, or rh &gt;= TALL_BOX_FACTOR, or rw x rh &gt;= AREA_FACTOR (kind WIDE
+     *     whenever rw &gt;= WIDE_BOX_FACTOR, else TALL_OR_AREA). Never more than two.</li>
+     * <li>The two centres go along the axis with the bigger excess, each half a ball in from its box edge (one = the
+     *     expected single-ball angle at the box centre): rw &gt;= rh (or no height) -&gt; side by side at
+     *     tx -/+ (width - one) / 2, same ty; else one behind the other at ty -/+ (height - one) / 2, same tx. For a
+     *     box two balls wide that is width / 4 (Fix 7); one behind the other it is the true gap, about one ball
+     *     apart on the floor (the far ball shows only a sliver above the near one, so the box is barely taller). A
+     *     pair touching at an angle (diagonal) cannot be told from its box: it is placed on that one axis.</li>
+     * <li>If one half would be off the floor or past MAX_RANGE_IN only because of the offset, both halves take the
+     *     other half's position: the count is kept, the position is the one that is on the floor.</li>
+     * <li>A box of unknown size, or off the floor, is one ball (ratios NaN where unknown).</li>
+     * </ul>
+     */
+    static List<double[]> split(double tx, double ty, double confidence, double widthDeg, double heightDeg) {
+        double one = oneBallDeg(tx, ty);
+        double[] r = ratios(widthDeg, heightDeg, one);
+        double rw = r[0];
+        double rh = r[1];
+        boolean wide = rw >= WIDE_BOX_FACTOR;
+        boolean tall = rh >= TALL_BOX_FACTOR;
+        boolean area = rw * rh >= AREA_FACTOR;
+        List<double[]> out = new ArrayList<>();
+        if (wide || tall || area) {
+            int kind = wide ? WIDE : TALL_OR_AREA;
+            boolean vertical = Double.isNaN(rw) || rh > rw;
+            double[] a;
+            double[] b;
+            if (vertical) {
+                double off = (heightDeg - one) / 2;
+                a = new double[] {tx, ty - off};
+                b = new double[] {tx, ty + off};
+            } else {
+                double off = (widthDeg - one) / 2;
+                a = new double[] {tx - off, ty};
+                b = new double[] {tx + off, ty};
+            }
+            boolean aOn = BallGeometry.toField(a[0], a[1], new Pose(0, 0, 0)) != null;
+            boolean bOn = BallGeometry.toField(b[0], b[1], new Pose(0, 0, 0)) != null;
+            if (aOn && !bOn) {
+                b = a;
+            } else if (bOn && !aOn) {
+                a = b;
+            }
+            out.add(new double[] {a[0], a[1], confidence, rw, rh, kind});
+            out.add(new double[] {b[0], b[1], confidence, rw, rh, kind});
+            return out;
+        }
+        out.add(new double[] {tx, ty, confidence, rw, rh, ONE});
         return out;
     }
 
@@ -197,7 +292,8 @@ public final class LimelightBallFinder implements BallFinder {
                 if (r.isValid()) {
                     for (LLResultTypes.DetectorResult d : r.getDetectorResults()) {
                         dets.add(new Detection(d.getClassName(), d.getTargetXDegrees(), d.getTargetYDegrees(),
-                                d.getConfidence(), boxWidthDeg(d.getTargetCorners())));
+                                d.getConfidence(), boxWidthDeg(d.getTargetCorners()),
+                                boxHeightDeg(d.getTargetCorners())));
                     }
                 }
                 return new Frame(r.getTimestamp(), r.getStaleness(),
@@ -330,8 +426,8 @@ public final class LimelightBallFinder implements BallFinder {
                         if (!BALL_CLASS.equals(d.className) || d.confidence < MIN_CONFIDENCE) {
                             continue;
                         }
-                        // A box two balls wide is two balls (see split()), here too.
-                        frame.addAll(split(d.tx, d.ty, d.confidence, d.widthDeg));
+                        // A box two balls wide, tall or big is two balls (see split()), here too.
+                        frame.addAll(split(d.tx, d.ty, d.confidence, d.widthDeg, d.heightDeg));
                         detections++;
                     }
                 }
@@ -362,8 +458,8 @@ public final class LimelightBallFinder implements BallFinder {
                     farthest = Math.max(farthest, range);
                     where = String.format(Locale.US, "(%.1f, %.1f) %.0f in away", ball.x, ball.y, range);
                 }
-                lines.add(String.format(Locale.US, "tx %.1f  ty %.1f  seen %d/%d  conf %.2f  -> %s", angle[0],
-                        angle[1], (int) angle[2], boxes.size(), angle[3], where));
+                lines.add(String.format(Locale.US, "tx %.1f  ty %.1f  seen %d/%d  conf %.2f  %s  -> %s", angle[0],
+                        angle[1], (int) angle[2], boxes.size(), angle[3], ratios(angle), where));
                 if (ball != null) {
                     balls.add(ball);
                 }
@@ -397,6 +493,7 @@ public final class LimelightBallFinder implements BallFinder {
         private int wrongPipeline;
         private int failures;
         private int wide;
+        private int tallOrArea;
         private double latency = Double.NaN;
 
         LimelightWatch(PoseHistory history) {
@@ -435,9 +532,13 @@ public final class LimelightBallFinder implements BallFinder {
                 if (f.valid) {
                     for (Detection d : f.detections) {
                         if (BALL_CLASS.equals(d.className) && d.confidence >= MIN_CONFIDENCE) {
-                            List<double[]> balls = split(d.tx, d.ty, d.confidence, d.widthDeg);
+                            List<double[]> balls = split(d.tx, d.ty, d.confidence, d.widthDeg, d.heightDeg);
                             if (balls.size() > 1) {
-                                wide++;
+                                if (balls.get(0)[5] == WIDE) {
+                                    wide++;
+                                } else {
+                                    tallOrArea++;
+                                }
                             }
                             boxes.addAll(balls);
                         }
@@ -469,17 +570,30 @@ public final class LimelightBallFinder implements BallFinder {
                     tracks.size(), tracker.frames() < MIN_FRAMES
                             ? String.format(Locale.US, " (too few frames: need %d)", MIN_FRAMES) : ""));
             lines.add(String.format(Locale.US, "skipped: %d from before the look, %d stale on hub, %d wrong pipeline,"
-                    + " %d blurred%s%s%s; camera latency %s", beforeLook, stale, wrongPipeline, tracker.blurred(),
+                    + " %d blurred%s%s%s%s; camera latency %s", beforeLook, stale, wrongPipeline, tracker.blurred(),
                     failures > 0 ? String.format(Locale.US, ", %d read failures", failures) : "",
                     wide > 0 ? String.format(Locale.US, "; wide box -> 2: %d", wide) : "",
+                    tallOrArea > 0 ? String.format(Locale.US, "; tall/area box -> 2: %d", tallOrArea) : "",
                     tracker.splits() > 0 ? String.format(Locale.US, "; merged track split: %d", tracker.splits()) : "",
                     Double.isNaN(latency) ? "no result" : String.format(Locale.US, "%.0f ms", latency)));
             for (double[] t : tracks) {
-                lines.add(String.format(Locale.US, "(%.1f, %.1f)  seen %d/%d  conf %.2f", t[0], t[1], (int) t[2],
-                        tracker.frames(), t[3]));
+                lines.add(String.format(Locale.US, "(%.1f, %.1f)  seen %d/%d  conf %.2f  %s", t[0], t[1], (int) t[2],
+                        tracker.frames(), t[3], ratios(t)));
             }
             return lines;
         }
+    }
+
+    /**
+     * "box rw x rh" from a fused ball {.., .., hits, confidence, rw, rh}: its boxes' mean width and height over one
+     * ball's expected angle (about 1 x 1 for a lone ball; read it on the robot to tune the split factors). "box ?"
+     * when unknown.
+     */
+    private static String ratios(double[] ball) {
+        if (ball.length < 6 || !Double.isFinite(ball[4]) || !Double.isFinite(ball[5])) {
+            return "box ?";
+        }
+        return String.format(Locale.US, "box %.2f x %.2f", ball[4], ball[5]);
     }
 
     /**

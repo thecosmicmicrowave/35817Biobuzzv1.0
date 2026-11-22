@@ -22,12 +22,14 @@ public final class DetectionFuser {
     }
 
     /**
-     * @param frames each frame's detections as {tx, ty} degrees, optionally {tx, ty, confidence}
-     * @return each kept ball's mean {tx, ty, hits, confidence} (hits = frames it was seen in; confidence = the mean
-     *     of its detections', 0 if none given)
+     * @param frames each frame's detections as {tx, ty} degrees, optionally {tx, ty, confidence[, box rw, box rh]}
+     * @return each kept ball's mean {tx, ty, hits, confidence, box rw, box rh} (hits = frames it was seen in;
+     *     confidence = the mean of its detections', 0 if none given; box rw, rh = the means of its detections'
+     *     finite box ratios, NaN if none)
      */
     public static List<double[]> fuse(List<List<double[]>> frames, double matchDeg, int minHits) {
-        List<double[]> tracks = new ArrayList<>(); // {sumTx, sumTy, hits, sumConfidence}
+        // {sumTx, sumTy, hits, sumConfidence, sumRw, rwCount, sumRh, rhCount}
+        List<double[]> tracks = new ArrayList<>();
         for (List<double[]> frame : frames) {
             int startTracks = tracks.size();
             List<double[]> pairs = new ArrayList<>(); // {distance, track, detection}
@@ -62,10 +64,13 @@ public final class DetectionFuser {
                 track[1] += frame.get(i)[1];
                 track[2] += 1;
                 track[3] += confidence(frame.get(i));
+                addRatios(track, frame.get(i));
             }
             for (int i = 0; i < frame.size(); i++) {
                 if (!detUsed[i]) {
-                    tracks.add(new double[] {frame.get(i)[0], frame.get(i)[1], 1, confidence(frame.get(i))});
+                    double[] track = {frame.get(i)[0], frame.get(i)[1], 1, confidence(frame.get(i)), 0, 0, 0, 0};
+                    addRatios(track, frame.get(i));
+                    tracks.add(track);
                 }
             }
         }
@@ -73,7 +78,9 @@ public final class DetectionFuser {
         int need = Math.max(1, minHits);
         for (double[] track : tracks) {
             if (track[2] >= need) {
-                balls.add(new double[] {track[0] / track[2], track[1] / track[2], track[2], track[3] / track[2]});
+                balls.add(new double[] {track[0] / track[2], track[1] / track[2], track[2], track[3] / track[2],
+                        track[5] > 0 ? track[4] / track[5] : Double.NaN,
+                        track[7] > 0 ? track[6] / track[7] : Double.NaN});
             }
         }
         return balls;
@@ -81,5 +88,17 @@ public final class DetectionFuser {
 
     private static double confidence(double[] detection) {
         return detection.length > 2 ? detection[2] : 0;
+    }
+
+    /** Adds a detection's finite box ratios ([3] rw, [4] rh, if given) to a track's sums and counts. */
+    private static void addRatios(double[] track, double[] detection) {
+        if (detection.length > 3 && Double.isFinite(detection[3])) {
+            track[4] += detection[3];
+            track[5] += 1;
+        }
+        if (detection.length > 4 && Double.isFinite(detection[4])) {
+            track[6] += detection[4];
+            track[7] += 1;
+        }
     }
 }

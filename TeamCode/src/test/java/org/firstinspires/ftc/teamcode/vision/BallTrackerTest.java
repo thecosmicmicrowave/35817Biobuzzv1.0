@@ -248,4 +248,59 @@ public class BallTrackerTest {
         assertTrue("left ball off by " + nearest(t.balls(), left), nearest(t.balls(), left) < 0.3);
         assertTrue("right ball off by " + nearest(t.balls(), right), nearest(t.balls(), right) < 0.3);
     }
+
+    /** Fix 8: a box {tx, ty, confidence, rw, rh} for the ball seen from pose. */
+    private static double[] sized(Pose pose, FloorBall ball, double rw, double rh) {
+        double[] a = BallGeometry.toAngles(ball, pose);
+        return new double[] {a[0], a[1], 0.8, rw, rh};
+    }
+
+    @Test
+    public void eachTrackKeepsTheMeanBoxRatiosOfItsDetections() {
+        PoseHistory h = still();
+        Pose pose = h.poseAt(0);
+        FloorBall ball = new FloorBall(110, 70);
+        BallTracker t = new BallTracker(h, 0);
+        double[] rw = {1.0, 1.2, 1.1, Double.NaN};
+        for (int i = 0; i < 4; i++) {
+            t.addFrame((100 + 60 * i) * MS, Collections.singletonList(sized(pose, ball, rw[i], 0.9)));
+        }
+        double[] track = t.tracks().get(0);
+        assertEquals(4, (int) track[2]);
+        assertEquals("NaN ratios are left out", 1.1, track[4], 1e-9);
+        assertEquals(0.9, track[5], 1e-9);
+        // Boxes with no size (old 3-value boxes) give unknown ratios.
+        BallTracker u = new BallTracker(h, 0);
+        for (int i = 0; i < 4; i++) {
+            u.addFrame((100 + 60 * i) * MS, boxes(pose, ball));
+        }
+        assertTrue(Double.isNaN(u.tracks().get(0)[4]));
+        assertTrue(Double.isNaN(u.tracks().get(0)[5]));
+    }
+
+    @Test
+    public void aRestartedMergedTrackDropsTheMergedBoxRatios() {
+        PoseHistory h = still();
+        Pose pose = h.poseAt(0);
+        double y = 30 + BallGeometry.CAM_FORWARD_IN + 40;
+        FloorBall left = new FloorBall(108.5, y);
+        FloorBall right = new FloorBall(111.5, y);
+        FloorBall mid = new FloorBall(110, y);
+        BallTracker t = new BallTracker(h, 0);
+        int f = 0;
+        for (int i = 0; i < 3; i++) {
+            t.addFrame((100 + 60 * f++) * MS, Collections.singletonList(sized(pose, mid, 1.3, 1.3)));
+        }
+        for (int i = 0; i < 4; i++) {
+            List<double[]> frame = new ArrayList<>();
+            frame.add(sized(pose, left, 1.0, 1.0));
+            frame.add(sized(pose, right, 1.0, 1.0));
+            t.addFrame((100 + 60 * f++) * MS, frame);
+        }
+        assertEquals(2, t.tracks().size());
+        for (double[] track : t.tracks()) {
+            assertEquals(1.0, track[4], 1e-9);
+            assertEquals(1.0, track[5], 1e-9);
+        }
+    }
 }

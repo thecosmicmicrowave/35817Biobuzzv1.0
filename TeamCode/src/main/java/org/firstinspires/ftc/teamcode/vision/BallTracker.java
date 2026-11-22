@@ -52,7 +52,7 @@ public final class BallTracker {
 
     private final PoseHistory history;
     private final long startNs;
-    /** {sumX, sumY, hits, sumConfidence}. */
+    /** {sumX, sumY, hits, sumConfidence, sumRw, rwCount, sumRh, rhCount}. */
     private final List<double[]> tracks = new ArrayList<>();
     private int frames;
     private int blurred;
@@ -74,7 +74,7 @@ public final class BallTracker {
         this.startNs = startNs;
     }
 
-    /** One frame's detector boxes {tx, ty[, confidence]} (degrees), captured at captureNs. */
+    /** One frame's detector boxes {tx, ty[, confidence[, box rw, box rh]]} (degrees), captured at captureNs. */
     public int addFrame(long captureNs, List<double[]> frameBoxes) {
         int gate = gate(captureNs);
         if (gate != ACCEPTED) {
@@ -85,7 +85,8 @@ public final class BallTracker {
         for (double[] box : frameBoxes) {
             FloorBall ball = BallGeometry.toField(box[0], box[1], pose);
             if (ball != null) {
-                dets.add(new double[] {ball.x, ball.y, box.length > 2 ? box[2] : 0});
+                dets.add(new double[] {ball.x, ball.y, box.length > 2 ? box[2] : 0,
+                        box.length > 3 ? box[3] : Double.NaN, box.length > 4 ? box[4] : Double.NaN});
             }
         }
         fuse(pose, dets);
@@ -101,7 +102,7 @@ public final class BallTracker {
         List<double[]> dets = new ArrayList<>();
         if (balls != null) {
             for (FloorBall b : balls) {
-                dets.add(new double[] {b.x, b.y, 0});
+                dets.add(new double[] {b.x, b.y, 0, Double.NaN, Double.NaN});
             }
         }
         fuse(history.poseAt(captureNs), dets);
@@ -188,17 +189,37 @@ public final class BallTracker {
                 track[0] = det[0] * track[2];
                 track[1] = det[1] * track[2];
                 track[3] = det[2] * track[2];
+                // The merged box's ratios go too: the restarted track starts its ratio means afresh.
+                track[4] = 0;
+                track[5] = 0;
+                track[6] = 0;
+                track[7] = 0;
             }
             track[0] += det[0];
             track[1] += det[1];
             track[2] += 1;
             track[3] += det[2];
+            addRatios(track, det);
         }
         for (int i = 0; i < dets.size(); i++) {
             if (!detUsed[i]) {
                 double[] d = dets.get(i);
-                tracks.add(new double[] {d[0], d[1], 1, d[2]});
+                double[] track = {d[0], d[1], 1, d[2], 0, 0, 0, 0};
+                addRatios(track, d);
+                tracks.add(track);
             }
+        }
+    }
+
+    /** Adds a detection's finite box ratios (det[3] rw, det[4] rh) to a track's sums and counts. */
+    private static void addRatios(double[] track, double[] det) {
+        if (Double.isFinite(det[3])) {
+            track[4] += det[3];
+            track[5] += 1;
+        }
+        if (Double.isFinite(det[4])) {
+            track[6] += det[4];
+            track[7] += 1;
         }
     }
 
@@ -236,7 +257,10 @@ public final class BallTracker {
         return out;
     }
 
-    /** The kept tracks as {x, y, hits, mean confidence}, in the order first seen. */
+    /**
+     * The kept tracks as {x, y, hits, mean confidence, mean box rw, mean box rh}, in the order first seen. The box
+     * ratios (LimelightBallFinder.split) are means over the detections that had one; NaN if none did.
+     */
     public List<double[]> tracks() {
         List<double[]> out = new ArrayList<>();
         if (frames < LimelightBallFinder.MIN_FRAMES) {
@@ -245,7 +269,8 @@ public final class BallTracker {
         int need = Math.max(1, MIN_SEEN_FRAMES);
         for (double[] t : tracks) {
             if (t[2] >= need) {
-                out.add(new double[] {t[0] / t[2], t[1] / t[2], t[2], t[3] / t[2]});
+                out.add(new double[] {t[0] / t[2], t[1] / t[2], t[2], t[3] / t[2],
+                        t[5] > 0 ? t[4] / t[5] : Double.NaN, t[7] > 0 ? t[6] / t[7] : Double.NaN});
             }
         }
         return out;

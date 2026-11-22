@@ -490,6 +490,210 @@ public class LimelightBallFinderTest {
         assertTrue(watch.lines().toString(), watch.lines().get(1).contains("wide box -> 2: 5"));
     }
 
+    /** Fix 8: the angle (deg) one ball spans at (tx, ty) seen from POSE: 2 asin(R / 3-D distance from the lens). */
+    private static double oneBallDeg(double tx, double ty) {
+        FloorBall b = BallGeometry.toField(tx, ty, POSE);
+        double lensX = POSE.x() + BallGeometry.CAM_FORWARD_IN * Math.cos(POSE.heading());
+        double lensY = POSE.y() + BallGeometry.CAM_FORWARD_IN * Math.sin(POSE.heading());
+        double d = Math.hypot(Math.hypot(b.x - lensX, b.y - lensY),
+                BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
+        return 2 * Math.toDegrees(Math.asin(BallGeometry.BALL_RADIUS_IN / d));
+    }
+
+    /** A detector box round the ball at (110, y) from POSE, w x h in ball units (one ball's angle at that range). */
+    private static List<double[]> box(double y, double w, double h) {
+        double[] a = BallGeometry.toAngles(new FloorBall(110, y), POSE);
+        double one = oneBallDeg(a[0], a[1]);
+        return LimelightBallFinder.split(a[0], a[1], 0.8, w * one, h * one);
+    }
+
+    @Test
+    public void aSingleBallBoxIsOneBallAtEveryRangeWithRatiosNearOne() {
+        for (double y : new double[] {45, 55, 70, 85, 100}) {
+            double[] a = BallGeometry.toAngles(new FloorBall(110, y), POSE);
+            double one = oneBallDeg(a[0], a[1]);
+            double[] r = LimelightBallFinder.boxRatios(a[0], a[1], one, one);
+            assertEquals("y " + y, 1.0, r[0], 1e-9);
+            assertEquals("y " + y, 1.0, r[1], 1e-9);
+            List<double[]> out = box(y, 1, 1);
+            assertEquals("y " + y, 1, out.size());
+            assertEquals(a[0], out.get(0)[0], 1e-12);
+            assertEquals(a[1], out.get(0)[1], 1e-12);
+        }
+    }
+
+    @Test
+    public void aSlightlyLooseSingleBoxIsOneBall() {
+        for (double y : new double[] {45, 70, 100}) {
+            assertEquals("y " + y, 1, box(y, 1.2, 1.2).size());
+            assertEquals("y " + y, 1, box(y, 1.5, 1.0).size());
+            assertEquals("y " + y, 1, box(y, 1.0, 1.5).size());
+        }
+    }
+
+    @Test
+    public void aFrontBackPairsTallBoxIsTwoBallsOneBehindTheOther() {
+        // A nominal tall box (1.0 x 1.8 balls): same tx, ty -/+ (height - one) / 2.
+        for (double y : new double[] {45, 70}) {
+            double[] a = BallGeometry.toAngles(new FloorBall(110, y), POSE);
+            double one = oneBallDeg(a[0], a[1]);
+            List<double[]> out = box(y, 1.0, 1.8);
+            assertEquals("y " + y, 2, out.size());
+            assertEquals(a[0], out.get(0)[0], 1e-12);
+            assertEquals(a[0], out.get(1)[0], 1e-12);
+            assertEquals(0.8 * one, Math.abs(out.get(0)[1] - out.get(1)[1]), 1e-9);
+            assertEquals(a[1], (out.get(0)[1] + out.get(1)[1]) / 2, 1e-9);
+            assertEquals(0.8, out.get(1)[2], 1e-12);
+            FloorBall p = BallGeometry.toField(out.get(0)[0], out.get(0)[1], POSE);
+            FloorBall q = BallGeometry.toField(out.get(1)[0], out.get(1)[1], POSE);
+            assertNotNull(p);
+            assertNotNull(q);
+            assertEquals("same column", p.x, q.x, 1e-6);
+            assertTrue("y " + y + ": one behind the other", Math.abs(p.y - q.y) > 1);
+        }
+        // A tall box with no known width is still split, vertically (never tx +- NaN).
+        double[] a = BallGeometry.toAngles(new FloorBall(110, 70), POSE);
+        List<double[]> out = LimelightBallFinder.split(a[0], a[1], 0.8, Double.NaN, 2 * oneBallDeg(a[0], a[1]));
+        assertEquals(2, out.size());
+        assertEquals(a[0], out.get(0)[0], 1e-12);
+        assertTrue(Double.isFinite(out.get(0)[1]) && Double.isFinite(out.get(1)[1]));
+    }
+
+    @Test
+    public void aDiagonalTouchingPairIsTwoBallsSideBySide() {
+        // The robot report: about 1.5 balls wide x 1.4 tall (area 2.1): neither wide nor tall enough alone.
+        for (double y : new double[] {45, 70, 100}) {
+            double[] a = BallGeometry.toAngles(new FloorBall(110, y), POSE);
+            double one = oneBallDeg(a[0], a[1]);
+            List<double[]> out = box(y, 1.5, 1.4);
+            assertEquals("y " + y, 2, out.size());
+            // Width has the bigger excess: tx -/+ (width - one) / 2, same ty (the diagonal is not knowable).
+            assertEquals(a[0] - 0.25 * one, out.get(0)[0], 1e-9);
+            assertEquals(a[0] + 0.25 * one, out.get(1)[0], 1e-9);
+            assertEquals(a[1], out.get(0)[1], 1e-12);
+            assertEquals(a[1], out.get(1)[1], 1e-12);
+        }
+    }
+
+    /**
+     * The box the detector draws round two touching balls one behind the other, the near one at (110, y): from the
+     * near ball's bottom edge to the far ball's top edge, as wide as the near ball. {tx, ty, width, height}.
+     */
+    private static double[] frontBackBox(double y) {
+        double[] n = BallGeometry.toAngles(new FloorBall(110, y), POSE);
+        double[] f = BallGeometry.toAngles(new FloorBall(110, y + 2 * BallGeometry.BALL_RADIUS_IN), POSE);
+        double bottom = n[1] - oneBallDeg(n[0], n[1]) / 2;
+        double top = f[1] + oneBallDeg(f[0], f[1]) / 2;
+        return new double[] {n[0], (bottom + top) / 2, oneBallDeg(n[0], n[1]), top - bottom};
+    }
+
+    @Test
+    public void aRealFrontBackPairSplitsIntoTwoBallsAboutOneBallApart() {
+        // The real box is barely taller than one ball (the far ball shows a sliver), so TALL_BOX_FACTOR 1.6 does not
+        // fire on it; lowered here only to test where the two balls land.
+        double saved = LimelightBallFinder.TALL_BOX_FACTOR;
+        LimelightBallFinder.TALL_BOX_FACTOR = 1.05;
+        try {
+            for (double y : new double[] {70, 100}) {
+                double[] b = frontBackBox(y);
+                List<double[]> out = LimelightBallFinder.split(b[0], b[1], 0.8, b[2], b[3]);
+                assertEquals("y " + y, 2, out.size());
+                FloorBall p = BallGeometry.toField(out.get(0)[0], out.get(0)[1], POSE);
+                FloorBall q = BallGeometry.toField(out.get(1)[0], out.get(1)[1], POSE);
+                assertNotNull("y " + y, p);
+                assertNotNull("y " + y, q);
+                double apart = Math.hypot(p.x - q.x, p.y - q.y);
+                assertEquals("y " + y + ": " + apart + " in apart", 2 * BallGeometry.BALL_RADIUS_IN, apart, 1.0);
+                FloorBall near = p.y < q.y ? p : q;
+                FloorBall far = p.y < q.y ? q : p;
+                assertEquals("y " + y + " near", y, near.y, 1.0);
+                assertEquals("y " + y + " far", y + 2 * BallGeometry.BALL_RADIUS_IN, far.y, 1.0);
+            }
+        } finally {
+            LimelightBallFinder.TALL_BOX_FACTOR = saved;
+        }
+        // With the factor as shipped the same box is one ball (see the Fix 8 report).
+        double[] b = frontBackBox(70);
+        assertEquals(1, LimelightBallFinder.split(b[0], b[1], 0.8, b[2], b[3]).size());
+    }
+
+    @Test
+    public void aSplitNeverLosesItsFarHalfPastMaxRange() {
+        // A tall box whose centre is just inside MAX_RANGE_IN: the far half would land past it.
+        double y = POSE.y() + BallGeometry.CAM_FORWARD_IN + BallGeometry.MAX_RANGE_IN - 1;
+        double[] a = BallGeometry.toAngles(new FloorBall(110, y), POSE);
+        double one = oneBallDeg(a[0], a[1]);
+        assertNull("the far half is past range", BallGeometry.toField(a[0], a[1] + 0.4 * one, POSE));
+        List<double[]> out = box(y, 1.0, 1.8);
+        assertEquals(2, out.size());
+        for (double[] o : out) {
+            assertNotNull(BallGeometry.toField(o[0], o[1], POSE));
+            assertEquals(a[1] - 0.4 * one, o[1], 1e-9);
+        }
+        // In a watch it stays two balls.
+        List<LimelightBallFinder.Frame> f = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            f.add(frame(10 + i, 5, 20, LimelightBallFinder.PIPELINE, new LimelightBallFinder.Detection(
+                    LimelightBallFinder.BALL_CLASS, a[0], a[1], 0.8, one, 1.8 * one)));
+        }
+        Script s = new Script(f);
+        BallFinder.Watch watch = new LimelightBallFinder(s, () -> s.clock[0]).watch(still(POSE));
+        pollTimes(watch, 5);
+        assertEquals(watch.lines().toString(), 2, watch.balls().size());
+    }
+
+    @Test
+    public void aBoxIsNeverMoreThanTwoBalls() {
+        assertEquals(2, box(70, 3, 3).size());
+        assertEquals(2, box(70, 1, 4).size());
+        assertEquals(2, box(70, 4, 1).size());
+    }
+
+    @Test
+    public void theBoxHeightComesFromItsCornersInPixels() {
+        // Centred box 60 px tall on a 480 px, 42 deg tall image.
+        List<List<Double>> corners = Arrays.asList(Arrays.asList(288.0, 210.0), Arrays.asList(352.0, 210.0),
+                Arrays.asList(352.0, 270.0), Arrays.asList(288.0, 270.0));
+        double f = 240 / Math.tan(Math.toRadians(LimelightBallFinder.VFOV_DEG / 2));
+        assertEquals(2 * Math.toDegrees(Math.atan(30 / f)), LimelightBallFinder.boxHeightDeg(corners), 1e-9);
+        assertTrue(Double.isNaN(LimelightBallFinder.boxHeightDeg(null)));
+        assertTrue(Double.isNaN(LimelightBallFinder.boxHeightDeg(Collections.<List<Double>>emptyList())));
+    }
+
+    @Test
+    public void aDiagonalPairInAWatchAndALookIsTwoBallsAndShowsItsBoxRatios() {
+        double[] a = BallGeometry.toAngles(new FloorBall(110, 70), POSE);
+        double one = oneBallDeg(a[0], a[1]);
+        List<LimelightBallFinder.Frame> f = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            f.add(frame(10 + i, 5, 20, LimelightBallFinder.PIPELINE, new LimelightBallFinder.Detection(
+                    LimelightBallFinder.BALL_CLASS, a[0], a[1], 0.8, 1.5 * one, 1.4 * one)));
+        }
+        Script s = new Script(f);
+        BallFinder.Watch watch = new LimelightBallFinder(s, () -> s.clock[0]).watch(still(POSE));
+        pollTimes(watch, 5);
+        assertEquals(2, watch.balls().size());
+        String lines = watch.lines().toString();
+        assertTrue(lines, watch.lines().get(1).contains("tall/area box -> 2: 5"));
+        assertTrue(lines, !watch.lines().get(1).contains("wide box"));
+        assertTrue(lines, watch.lines().get(2).contains("box 1.50 x 1.40"));
+        assertTrue(lines, watch.lines().get(3).contains("box 1.50 x 1.40"));
+
+        Script t = new Script(f);
+        LimelightBallFinder looker = new LimelightBallFinder(t, () -> t.clock[0]);
+        assertEquals(2, looker.look(POSE).size());
+        assertTrue(looker.lastDetections().toString(), looker.lastDetections().toString().contains("box 1.50 x 1.40"));
+    }
+
+    @Test
+    public void aBallWithNoBoxSizeShowsUnknownRatios() {
+        Script s = new Script(script());
+        BallFinder.Watch watch = new LimelightBallFinder(s, () -> s.clock[0]).watch(still(POSE));
+        pollTimes(watch, 20);
+        assertEquals(1, watch.balls().size());
+        assertTrue(watch.lines().toString(), watch.lines().get(2).contains("box ?"));
+    }
+
     @Test
     public void aClosedFinderWatchesNothing() {
         Script s = new Script(script());
