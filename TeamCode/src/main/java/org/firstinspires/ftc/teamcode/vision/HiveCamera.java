@@ -67,6 +67,8 @@ public final class HiveCamera implements HiveWatcher {
             VisionPortal portal = new VisionPortal.Builder()
                     .setCamera(camera)
                     .setCameraResolution(new Size(WIDTH, HEIGHT))
+                    // The OV9281 gives 640x480 only as MJPEG (120 fps); YUY2 (the default) is 1280x800/720 at 10 fps.
+                    .setStreamFormat(VisionPortal.StreamFormat.MJPEG)
                     .enableLiveView(false)
                     .addProcessor(processor)
                     .build();
