@@ -1,8 +1,12 @@
 package org.firstinspires.ftc.teamcode.shooter;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import org.firstinspires.ftc.teamcode.field.Field;
+import org.firstinspires.ftc.teamcode.util.PolyFit;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -10,16 +14,18 @@ import org.junit.Test;
 public class ShotTableTest {
 
     private double savedRpmScale;
-    private double savedExitEfficiency;
     private double savedLaunchHeight;
     private double savedCellHeight;
     private double[] savedFlightKeys;
     private double[] savedFlightValues;
 
+    private double[] savedCells;
+
     @Before
     public void setUp() {
+        savedCells = new double[] {Field.BLUE_CELL_A_X, Field.BLUE_CELL_A_Y, Field.BLUE_CELL_B_X_OFFSET,
+                Field.BLUE_CELL_B_Y_OFFSET};
         savedRpmScale = ShotTable.RPM_SCALE;
-        savedExitEfficiency = ShotTable.BALL_EXIT_EFFICIENCY;
         savedLaunchHeight = ShotTable.LAUNCH_HEIGHT_IN;
         savedCellHeight = ShotTable.CELL_HEIGHT_IN;
         int points = ShotTable.FLIGHT_S.size();
@@ -30,7 +36,6 @@ public class ShotTableTest {
             savedFlightValues[i] = ShotTable.FLIGHT_S.valueAt(i);
         }
         ShotTable.RPM_SCALE = 1.0;
-        ShotTable.BALL_EXIT_EFFICIENCY = 0.5;
         ShotTable.LAUNCH_HEIGHT_IN = 12.5;
         ShotTable.CELL_HEIGHT_IN = 59.5;
         ShotTable.FLIGHT_S.clear();
@@ -38,8 +43,11 @@ public class ShotTableTest {
 
     @After
     public void tearDown() {
+        Field.BLUE_CELL_A_X = savedCells[0];
+        Field.BLUE_CELL_A_Y = savedCells[1];
+        Field.BLUE_CELL_B_X_OFFSET = savedCells[2];
+        Field.BLUE_CELL_B_Y_OFFSET = savedCells[3];
         ShotTable.RPM_SCALE = savedRpmScale;
-        ShotTable.BALL_EXIT_EFFICIENCY = savedExitEfficiency;
         ShotTable.LAUNCH_HEIGHT_IN = savedLaunchHeight;
         ShotTable.CELL_HEIGHT_IN = savedCellHeight;
         ShotTable.FLIGHT_S.clear();
@@ -50,14 +58,15 @@ public class ShotTableTest {
 
     @Test
     public void physicsFlightTimeOfARealShot() {
-        double seconds = ShotTable.physicsFlightTimeS(60, 3200);
-        assertTrue("flight time " + seconds, seconds > 0.4 && seconds < 0.5);
+        // 60 in out, 47 in up: sqrt(2 * 76.2 / 386.09) = 0.628 s.
+        assertEquals(0.628, ShotTable.physicsFlightTimeS(60), 1e-3);
+        assertTrue(ShotTable.physicsFlightTimeS(70) > ShotTable.physicsFlightTimeS(50));
     }
 
     @Test
     public void physicsFlightTimeOfANaNInputIsZero() {
-        assertEquals(0.0, ShotTable.physicsFlightTimeS(Double.NaN, 3200), 0.0);
-        assertEquals(0.0, ShotTable.physicsFlightTimeS(60, Double.NaN), 0.0);
+        assertEquals(0.0, ShotTable.physicsFlightTimeS(Double.NaN), 0.0);
+        assertEquals(0.0, ShotTable.physicsFlightTimeS(0), 0.0);
     }
 
     @Test
@@ -77,10 +86,58 @@ public class ShotTableTest {
     @Test
     public void flightTimeFallsBackToPhysicsWhileTheTableIsEmpty() {
         assertTrue(ShotTable.FLIGHT_S.isEmpty());
-        ShotTable.RPM_SCALE = 0.9;
-        double seconds = ShotTable.flightTimeS(60.7);
-        assertTrue("flight time " + seconds, seconds > 0 && !Double.isInfinite(seconds));
-        assertEquals(ShotTable.physicsFlightTimeS(60.7, 0.9 * ShotTable.RPM.get(60.7)), seconds, 1e-9);
-        assertTrue(Math.abs(seconds - ShotTable.physicsFlightTimeS(60.7, ShotTable.RPM.get(60.7))) > 1e-3);
+        assertEquals(ShotTable.physicsFlightTimeS(60.7), ShotTable.flightTimeS(60.7), 1e-9);
+    }
+
+    @Test
+    public void fitDegreeZeroInterpolatesAndOneFitsALine() {
+        int savedRpm = ShotTable.RPM_FIT_DEGREE;
+        int savedHood = ShotTable.HOOD_FIT_DEGREE;
+        try {
+            ShotTable.RPM_FIT_DEGREE = 0;
+            ShotTable.HOOD_FIT_DEGREE = 0;
+            assertNull(ShotTable.rpmFit());
+            double lo = ShotTable.rpmTable().keyAt(0);
+            double hi = ShotTable.rpmTable().keyAt(ShotTable.rpmTable().size() - 1);
+            double mid = (lo + hi) / 2;
+            assertEquals(ShotTable.rpmTable().get(mid), ShotTable.rpm(mid), 1e-9);
+
+            ShotTable.RPM_FIT_DEGREE = 1;
+            ShotTable.HOOD_FIT_DEGREE = 1;
+            PolyFit rpm = ShotTable.rpmFit();
+            PolyFit hood = ShotTable.hoodFit();
+            assertNotNull(rpm);
+            assertNotNull(hood);
+            assertEquals(rpm.get(mid), ShotTable.rpm(mid), 1e-9);
+            assertEquals(hood.get(mid), ShotTable.hood(mid), 1e-9);
+            // Clamped past the tuned distances, like the table.
+            assertEquals(rpm.get(hi), ShotTable.rpm(hi + 50), 1e-9);
+            assertEquals(ShotTable.POINTS.size(), ShotTable.fitMisses().size());
+            assertTrue(ShotTable.fitMisses().get(0).contains("miss"));
+        } finally {
+            ShotTable.RPM_FIT_DEGREE = savedRpm;
+            ShotTable.HOOD_FIT_DEGREE = savedHood;
+        }
+    }
+
+    @Test
+    public void movingTheGoalMeasuresEveryPointAgainFromItsSpot() {
+        double savedX = Field.BLUE_CELL_A_X;
+        double savedY = Field.BLUE_CELL_A_Y;
+        try {
+            ShotTable.Point first = ShotTable.POINTS.get(0);
+            Field.BLUE_CELL_A_X = 89;
+            Field.BLUE_CELL_A_Y = 84;
+            double before = Math.hypot(89 - first.x, 84 - first.y);
+            assertEquals(first.rpm, ShotTable.rpmTable().get(before) , 1e-9);
+            Field.BLUE_CELL_A_Y = 76;
+            double after = Math.hypot(89 - first.x, 76 - first.y);
+            assertTrue(after > before + 3);
+            assertEquals(first.rpm, ShotTable.rpmTable().get(after), 1e-9);
+            assertEquals(first.hood, ShotTable.hoodTable().get(after), 1e-9);
+        } finally {
+            Field.BLUE_CELL_A_X = savedX;
+            Field.BLUE_CELL_A_Y = savedY;
+        }
     }
 }
