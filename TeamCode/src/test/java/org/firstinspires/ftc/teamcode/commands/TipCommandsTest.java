@@ -8,8 +8,16 @@ import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.Scheduler;
 import com.pedropathing.ivy.commands.Commands;
 
+import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.field.HiveCell;
 import org.firstinspires.ftc.teamcode.vision.FakeHiveWatcher;
 import org.firstinspires.ftc.teamcode.vision.HiveState;
+import org.firstinspires.ftc.teamcode.vision.HiveWatcher;
+import org.firstinspires.ftc.teamcode.vision.TagReading;
+import org.firstinspires.ftc.teamcode.vision.TipJudge;
+
+import java.util.Collections;
+import java.util.List;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -152,6 +160,126 @@ public class TipCommandsTest {
             Scheduler.execute();
         }
         assertEquals("then", ran.toString());
+    }
+
+    /** A watcher backed by a real visibility TipJudge on a test clock, facing cell B like the stage 2 check. */
+    private static final class JudgedHive implements HiveWatcher {
+        final TipJudge judge = new TipJudge(Alliance.BLUE);
+        double now = 0;
+        boolean streaming = true;
+
+        void frames(int n, List<TagReading> tags) {
+            frames(n, tags, true);
+        }
+
+        void frames(int n, List<TagReading> tags, boolean aimed) {
+            for (int i = 0; i < n; i++) {
+                now += 0.03;
+                judge.frame(tags, HiveCell.B, aimed, streaming, now);
+            }
+        }
+
+        @Override
+        public HiveState state() {
+            return judge.state(now);
+        }
+
+        @Override
+        public long decisionCount() {
+            return judge.decisionCount();
+        }
+
+        @Override
+        public void update() {
+        }
+
+        @Override
+        public void close() {
+        }
+
+        @Override
+        public String problem() {
+            return "";
+        }
+    }
+
+    private void runCheck(HiveWatcher watcher) throws InterruptedException {
+        TipCommands.waitForStateThen(watcher, HiveState.A_UP, 5, mark("made"), mark("missed")).schedule();
+        Scheduler.execute();
+        Thread.sleep(20);
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+    }
+
+    @Test
+    public void stage2CheckBGoneWithAHealthyCameraIsMade() throws InterruptedException {
+        // Frames keep arriving while the check waits (decisions made before it started do not count).
+        JudgedHive judged = new JudgedHive();
+        TipCommands.waitForStateThen(judged, HiveState.A_UP, 60_000, mark("made"), mark("missed")).schedule();
+        Scheduler.execute();
+        judged.frames(10, Collections.<TagReading>emptyList());
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+        assertEquals("made", ran.toString());
+    }
+
+    @Test
+    public void stage2CheckBStillVisibleIsMissed() throws InterruptedException {
+        JudgedHive judged = new JudgedHive();
+        judged.frames(10, Collections.singletonList(TagReading.world(38, 40, 30, 50)));
+        assertEquals(HiveState.B_UP, judged.state());
+        runCheck(judged);
+        assertEquals("missed", ran.toString());
+    }
+
+    @Test
+    public void stage2CheckCameraTroubleIsUnknownAndMissed() throws InterruptedException {
+        JudgedHive judged = new JudgedHive();
+        judged.streaming = false;
+        judged.frames(10, Collections.<TagReading>emptyList());
+        assertEquals(HiveState.UNKNOWN, judged.state());
+        runCheck(judged);
+        assertEquals("missed", ran.toString());
+    }
+
+    @Test
+    public void stage2CheckWithNoFramesIsMissed() throws InterruptedException {
+        runCheck(new JudgedHive());
+        assertEquals("missed", ran.toString());
+    }
+
+    @Test
+    public void aRememberedAUpFromBeforeTheCheckIsNotMade() throws InterruptedException {
+        JudgedHive judged = new JudgedHive();
+        judged.frames(10, Collections.<TagReading>emptyList()); // A_UP decided earlier in the auto
+        judged.frames(30, Collections.<TagReading>emptyList(), false); // then nothing decisive (turret moving)
+        assertEquals("latched", HiveState.A_UP, judged.state());
+        runCheck(judged);
+        assertEquals("stale latch = missed", "missed", ran.toString());
+    }
+
+    @Test
+    public void aFreshAUpDuringTheCheckIsMade() {
+        JudgedHive judged = new JudgedHive();
+        judged.frames(10, Collections.<TagReading>emptyList());
+        judged.frames(30, Collections.<TagReading>emptyList(), false);
+        Command check = TipCommands.waitForStateThen(judged, HiveState.A_UP, 60_000, mark("made"), mark("missed"));
+        check.schedule();
+        Scheduler.execute();
+        Scheduler.execute();
+        assertEquals("latched A_UP alone does not end the wait", "", ran.toString());
+        judged.frames(10, Collections.<TagReading>emptyList());
+        for (int i = 0; i < 3; i++) {
+            Scheduler.execute();
+        }
+        assertEquals("made", ran.toString());
+    }
+
+    @Test
+    public void watchersWithoutADecisionCountAreAlwaysFresh() {
+        assertEquals(-1, hive.decisionCount());
     }
 
     @Test

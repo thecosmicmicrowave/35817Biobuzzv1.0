@@ -22,7 +22,7 @@ import java.util.Map;
 public class ShotTunerLogTest {
 
     private static final double EPS = 1e-9;
-    private static final String HEADER = "nominal_in,distance_in,rpm,hood,volts,min_rpm,alliance";
+    private static final String HEADER = "nominal_in,distance_in,rpm,hood,volts,min_rpm,alliance,blue_x,blue_y";
 
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
@@ -58,7 +58,7 @@ public class ShotTunerLogTest {
     @Test
     public void appendCreatesTheFolderAndTheHeaderThenTheRow() throws IOException {
         new ShotTunerLog(file).append(new ShotTunerLog.Row(30, 30.12, 2900, 0.15, 12.48, 2850, "BLUE"));
-        assertEquals(Arrays.asList(HEADER, "30.0,30.12,2900.0,0.1500,12.48,2850.0,BLUE"), fileLines());
+        assertEquals(Arrays.asList(HEADER, "30.0,30.12,2900.0,0.1500,12.48,2850.0,BLUE,NaN,NaN"), fileLines());
     }
 
     @Test
@@ -109,7 +109,7 @@ public class ShotTunerLogTest {
         tmp.newFolder("FIRST");
         assertTrue(file.createNewFile());
         new ShotTunerLog(file).append(row(30, 30.1, 2900, 0.15));
-        assertEquals(Arrays.asList(HEADER, "30.0,30.10,2900.0,0.1500,12.50,2850.0,BLUE"), fileLines());
+        assertEquals(Arrays.asList(HEADER, "30.0,30.10,2900.0,0.1500,12.50,2850.0,BLUE,NaN,NaN"), fileLines());
     }
 
     @Test
@@ -209,7 +209,7 @@ public class ShotTunerLogTest {
         Locale.setDefault(Locale.GERMANY);
         ShotTunerLog log = new ShotTunerLog(file);
         log.append(new ShotTunerLog.Row(30, 30.12, 2900, 0.1525, 12.48, 2850, "BLUE"));
-        assertEquals("30.0,30.12,2900.0,0.1525,12.48,2850.0,BLUE", fileLines().get(1));
+        assertEquals("30.0,30.12,2900.0,0.1525,12.48,2850.0,BLUE,NaN,NaN", fileLines().get(1));
         List<ShotTunerLog.Row> rows = log.load();
         assertEquals(1, rows.size());
         assertEquals(30.12, rows.get(0).distanceIn, EPS);
@@ -224,5 +224,17 @@ public class ShotTunerLogTest {
                 row(45, 45.0, 3100, Double.POSITIVE_INFINITY));
         assertEquals(Arrays.asList(".put(30.4, 2900)", ".put(45.0, 3100)"), ShotTunerLog.rpmTableLines(rows));
         assertEquals(Arrays.asList(".put(30.4, 0.150)", ".put(40.0, 0.250)"), ShotTunerLog.hoodTableLines(rows));
+    }
+
+    @Test
+    public void theRobotSpotIsSavedReadBackAndPrintedAsPoints() throws IOException {
+        ShotTunerLog log = new ShotTunerLog(file);
+        log.append(new ShotTunerLog.Row(55, 53.4, 1375, 0.8, 12.1, 1243, "BLUE", 48.66, 121.04));
+        log.append(new ShotTunerLog.Row(50, 51.9, 1400, 0.8, 12.1, 1250, "BLUE"));
+        List<ShotTunerLog.Row> rows = log.load();
+        assertEquals(48.66, rows.get(0).blueX, EPS);
+        assertEquals(121.04, rows.get(0).blueY, EPS);
+        assertTrue(Double.isNaN(rows.get(1).blueX));
+        assertEquals(Arrays.asList("point(48.7, 121.0, 1375, 0.800)"), ShotTunerLog.pointLines(rows));
     }
 }

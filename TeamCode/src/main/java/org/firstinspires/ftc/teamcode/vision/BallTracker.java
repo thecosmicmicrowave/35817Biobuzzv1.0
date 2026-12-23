@@ -52,6 +52,8 @@ public final class BallTracker {
 
     private final PoseHistory history;
     private final long startNs;
+    /** The radius of the balls this tracker places (pollen or nectar), inches. */
+    private final double radiusIn;
     /** {sumX, sumY, hits, sumConfidence, sumRw, rwCount, sumRh, rhCount}. */
     private final List<double[]> tracks = new ArrayList<>();
     private int frames;
@@ -68,10 +70,19 @@ public final class BallTracker {
         return splits;
     }
 
-    /** startNs: when the watch began (frames captured before it are too old). */
+    /** startNs: when the watch began (frames captured before it are too old). Pollen (BallGeometry.BALL_RADIUS_IN). */
     public BallTracker(PoseHistory history, long startNs) {
+        this(history, startNs, BallGeometry.BALL_RADIUS_IN);
+    }
+
+    /**
+     * A tracker for balls of this radius, inches (BallGeometry.NECTAR_RADIUS_IN for nectar): frames are placed with
+     * the ball centre that high, and the split test uses its diameter. Read once, here.
+     */
+    public BallTracker(PoseHistory history, long startNs, double radiusIn) {
         this.history = history;
         this.startNs = startNs;
+        this.radiusIn = radiusIn;
     }
 
     /** One frame's detector boxes {tx, ty[, confidence[, box rw, box rh]]} (degrees), captured at captureNs. */
@@ -83,7 +94,7 @@ public final class BallTracker {
         Pose pose = history.poseAt(captureNs);
         List<double[]> dets = new ArrayList<>();
         for (double[] box : frameBoxes) {
-            FloorBall ball = BallGeometry.toField(box[0], box[1], pose);
+            FloorBall ball = BallGeometry.toField(box[0], box[1], pose, radiusIn);
             if (ball != null) {
                 dets.add(new double[] {ball.x, ball.y, box.length > 2 ? box[2] : 0,
                         box.length > 3 ? box[3] : Double.NaN, box.length > 4 ? box[4] : Double.NaN});
@@ -136,7 +147,7 @@ public final class BallTracker {
         for (int t = 0; t < startTracks; t++) {
             double[] track = tracks.get(t);
             for (int i = 0; i < dets.size(); i++) {
-                double d = distance(track[0] / track[2], track[1] / track[2], dets.get(i), lensX, lensY);
+                double d = distance(track[0] / track[2], track[1] / track[2], dets.get(i), lensX, lensY, radiusIn);
                 if (d < 1) {
                     pairs.add(new double[] {d, t, i});
                 }
@@ -172,8 +183,7 @@ public final class BallTracker {
             if (trackUsed[t] && !detUsed[other] && other != assigned[t]) {
                 double[] mine = dets.get(assigned[t]);
                 double[] theirs = dets.get(other);
-                if (Math.hypot(mine[0] - theirs[0], mine[1] - theirs[1]) >= SPLIT_SHARE * 2
-                        * BallGeometry.BALL_RADIUS_IN) {
+                if (Math.hypot(mine[0] - theirs[0], mine[1] - theirs[1]) >= SPLIT_SHARE * 2 * radiusIn) {
                     split[t] = true;
                 }
             }
@@ -228,7 +238,8 @@ public final class BallTracker {
      * line of sight from the lens against MATCH_IN, along it against max(MATCH_IN, the range a MATCH_DEG ty change
      * makes at the detection's range).
      */
-    private static double distance(double mx, double my, double[] det, double lensX, double lensY) {
+    private static double distance(double mx, double my, double[] det, double lensX, double lensY,
+                                   double radiusIn) {
         double rx = det[0] - lensX;
         double ry = det[1] - lensY;
         double range = Math.hypot(rx, ry);
@@ -241,7 +252,7 @@ public final class BallTracker {
         double uy = ry / range;
         double along = ox * ux + oy * uy;
         double across = -ox * uy + oy * ux;
-        double h = BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN;
+        double h = BallGeometry.CAM_HEIGHT_IN - radiusIn;
         // d(range)/d(depression angle) = (range^2 + h^2) / h.
         double alongTol = Math.max(MATCH_IN, (range * range + h * h) / Math.max(h, 1e-6)
                 * Math.toRadians(LimelightBallFinder.MATCH_DEG));

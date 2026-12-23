@@ -2,6 +2,9 @@ package org.firstinspires.ftc.teamcode.opmodes.tests;
 
 import com.pedropathing.ivy.commands.Commands;
 
+import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.util.RobotLog;
+
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.pedro.SharedOctoQuadLocalizer;
@@ -46,6 +49,8 @@ public class HardwareTest extends NextOpMode {
     private double turretPosition = Turret.centerPosition();
     private double hoodPosition = Hood.stowPosition();
 
+    private String channelMode = null;
+    private int positionLogCount = 0;
     private long initStartNanos = 0;
     private int initReads = 0;
     private int initBadReads = 0;
@@ -113,6 +118,21 @@ public class HardwareTest extends NextOpMode {
 
         if (!tele.beginFrame()) {
             return;
+        }
+        if (channelMode == null) {
+            channelMode = String.valueOf(localizer.octoQuad.getChannelBankConfig());
+            RobotLog.ii("HardwareTest", "OctoQuad channel bank config: %s", channelMode);
+        }
+        int[] positions = localizer.encoderData().positions;
+        tele.add("OctoQuad channel mode", channelMode + "  (pods need ALL_QUADRATURE)");
+        tele.add("OctoQuad ports 0-7", java.util.Arrays.toString(positions));
+        StringBuilder hubPorts = new StringBuilder();
+        for (DcMotorEx motor : hardwareMap.getAll(DcMotorEx.class)) {
+            hubPorts.append(String.format("%s=%d  ", hardwareMap.getNamesOf(motor), motor.getCurrentPosition()));
+        }
+        tele.add("hub encoder ports", hubPorts.toString());
+        if (++positionLogCount % 50 == 0) {
+            RobotLog.ii("HardwareTest", "OctoQuad ports %s | hub %s", java.util.Arrays.toString(positions), hubPorts);
         }
         tele.add("OctoQuad INIT reads", String.format("%d reads, %d bad", initReads, initBadReads));
         tele.add("INIT bad reads at", badTimes(initFirstBadS, initLastBadS) + " after INIT");

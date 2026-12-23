@@ -10,13 +10,11 @@ public interface AutoRoute {
 
     Path intakegarden();
 
-    Path gardencheckpass();
-
     Path hivebshoot();
 
     Path flowerintake();
 
-    Path hivebcheck();
+    Path flower1backout();
 
     Path flower2prep();
 

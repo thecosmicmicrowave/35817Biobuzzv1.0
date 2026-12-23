@@ -11,6 +11,7 @@ import com.qualcomm.robotcore.hardware.DcMotorImplEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 
 import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
+import org.firstinspires.ftc.teamcode.shooter.Flywheel;
 import org.horizon36596.simloop.fakehardware.FakeHardwareMap;
 import org.junit.Test;
 
@@ -18,6 +19,28 @@ import org.junit.Test;
 public class SimMotorTest {
 
     private static final double EPS = 1e-12;
+
+    @Test
+    public void encoderVelocityReadsBackThroughTheSdkDirection() {
+        SimMotor motor = new SimMotor();
+        motor.setEncoderVelocity(2300);
+        assertEquals(2300, motor.getVelocity(), EPS);
+        motor.setDirection(DcMotorSimple.Direction.REVERSE);
+        assertEquals(-2300, motor.getVelocity(), EPS);
+    }
+
+    @Test
+    public void flywheelSpunTheShootingWayReadsPositiveRpmFromMotor1() {
+        BiobuzzSim sim = new BiobuzzSim();
+        DcMotorEx motor1 = sim.hardwareMap.get(DcMotorEx.class, Flywheel.MOTOR_1);
+        motor1.setPower(Flywheel.MOTOR_1_REVERSED ? -1.0 : 1.0);
+        for (int i = 0; i < 100; i++) {
+            sim.step(0.02);
+        }
+        double rpm = motor1.getVelocity() / Flywheel.COUNTS_PER_REV * 60.0 * (Flywheel.ENCODER_REVERSED ? -1 : 1);
+        assertTrue("model " + sim.flywheelRpm() + " RPM", sim.flywheelRpm() > 3000);
+        assertEquals(sim.flywheelRpm(), rpm, 1e-6);
+    }
 
     @Test
     public void powerReachesTheHub() {

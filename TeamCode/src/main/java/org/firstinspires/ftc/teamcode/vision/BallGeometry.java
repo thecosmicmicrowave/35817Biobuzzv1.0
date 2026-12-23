@@ -21,8 +21,10 @@ public final class BallGeometry {
     public static double CAM_PITCH_DOWN_DEG = 15.08;
     /** Pollen radius (CAD), inches. */
     public static double BALL_RADIUS_IN = 1.4;
+    /** Nectar (red_nectar / blue_nectar) radius, inches: 3.6 in across. Placed with this, avoided by the planner. */
+    public static double NECTAR_RADIUS_IN = 1.8;
     /** Balls farther than this from the lens (on the floor) are ignored: small angle errors grow with range. */
-    public static double MAX_RANGE_IN = 72;
+    public static double MAX_RANGE_IN = 50;
 
     /** The ray must point at least this far below level, as the sine of the angle (about 1 deg). */
     private static final double MIN_DOWN = Math.sin(Math.toRadians(1));
@@ -39,8 +41,16 @@ public final class BallGeometry {
         return Math.toDegrees(Math.atan2(CAM_HEIGHT_IN - BALL_RADIUS_IN, lensForwardIn)) + tyDeg;
     }
 
-    /** The ball centre on the field, or null when the ray does not come down to the ball in range. */
+    /** The pollen centre on the field, or null when the ray does not come down to the ball in range. */
     public static FloorBall toField(double txDeg, double tyDeg, Pose robot) {
+        return toField(txDeg, tyDeg, robot, BALL_RADIUS_IN);
+    }
+
+    /**
+     * The centre of a ball of this radius (inches; its centre is that high above the floor) on the field, or null
+     * when the ray does not come down to it in range.
+     */
+    public static FloorBall toField(double txDeg, double tyDeg, Pose robot, double radiusIn) {
         if (!Double.isFinite(txDeg) || !Double.isFinite(tyDeg)) {
             return null;
         }
@@ -54,7 +64,7 @@ public final class BallGeometry {
         if (-dz / length <= MIN_DOWN) {
             return null;
         }
-        double scale = (CAM_HEIGHT_IN - BALL_RADIUS_IN) / -dz;
+        double scale = (CAM_HEIGHT_IN - radiusIn) / -dz;
         double forward = scale * dx;
         double left = scale * dy;
         if (Math.hypot(forward, left) > MAX_RANGE_IN) {
@@ -72,13 +82,18 @@ public final class BallGeometry {
      * when the ball is not in front of the lens. No field-of-view or range check (the sim's fake camera does those).
      */
     public static double[] toAngles(FloorBall ball, Pose robot) {
+        return toAngles(ball, robot, BALL_RADIUS_IN);
+    }
+
+    /** toAngles for a ball of this radius, inches (its centre that high above the floor). */
+    public static double[] toAngles(FloorBall ball, Pose robot, double radiusIn) {
         double c = Math.cos(robot.heading());
         double s = Math.sin(robot.heading());
         double dx = ball.x - robot.x();
         double dy = ball.y - robot.y();
         double forward = dx * c + dy * s - CAM_FORWARD_IN;
         double left = -dx * s + dy * c - CAM_LEFT_IN;
-        double down = CAM_HEIGHT_IN - BALL_RADIUS_IN;
+        double down = CAM_HEIGHT_IN - radiusIn;
         double pitch = Math.toRadians(CAM_PITCH_DOWN_DEG);
         // The ray (forward, left, -down) in the camera frame: x along the lens axis, z up.
         double cx = forward * Math.cos(pitch) + down * Math.sin(pitch);

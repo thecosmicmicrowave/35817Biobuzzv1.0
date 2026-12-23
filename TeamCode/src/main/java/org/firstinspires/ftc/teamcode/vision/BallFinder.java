@@ -3,6 +3,7 @@ package org.firstinspires.ftc.teamcode.vision;
 import com.pedropathing.math.Pose;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** Sees pollen on the floor: the Limelight on the robot, a fake in the sim and tests. */
@@ -12,6 +13,14 @@ public interface BallFinder {
     interface Look {
         /** Never blocks: null while the look is still reading frames, then the balls (the same list every call). */
         List<FloorBall> poll();
+
+        /**
+         * The nectar (red_nectar / blue_nectar: obstacles, never taken) this look saw, field inches; meaningful once
+         * poll() has returned the balls. A finder that cannot tell nectar sees none.
+         */
+        default List<FloorBall> nectar() {
+            return Collections.emptyList();
+        }
     }
 
     /** One look at the floor (a few frames averaged) from this robot pose: ball centres on the field. Blocks. */
@@ -36,6 +45,14 @@ public interface BallFinder {
 
         /** The balls seen so far (field inches). */
         List<FloorBall> balls();
+
+        /**
+         * The nectar seen so far (field inches): tracked apart from the balls (a pollen and a nectar never merge),
+         * for the planner to keep clear of. A finder that cannot tell nectar sees none.
+         */
+        default List<FloorBall> nectar() {
+            return Collections.emptyList();
+        }
 
         /** Frames accepted so far (not blurred, not from before the watch). */
         int frames();

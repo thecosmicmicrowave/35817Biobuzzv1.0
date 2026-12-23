@@ -23,8 +23,7 @@ public class AutoRouteTest {
 
     /** Path names in MainAuto2Tip's routine order up to the branch. Keep in step with inRoutineOrder and the routine. */
     private static final List<String> COMMON = Arrays.asList(
-            "intakegarden", "gardencheckpass", "hivebshoot", "flowerintake", "hivebcheck", "flower2prep",
-            "flowertake");
+            "intakegarden", "hivebshoot", "flowerintake", "flower1backout", "flower2prep", "flowertake");
     /** Made B (the hive read A up at the check), then missed B. */
     private static final List<String> MADE = Arrays.asList("hiveashoot", "parkmade");
     private static final List<String> MISSED = Arrays.asList("hivebreshoot", "parkmissed");
@@ -53,8 +52,8 @@ public class AutoRouteTest {
 
     /** One branch's paths in routine order: made = hiveashoot, parkmade; missed = hivebreshoot, parkmissed. */
     private static List<Path> inRoutineOrder(AutoRoute route, boolean made) {
-        List<Path> paths = new ArrayList<>(Arrays.asList(route.intakegarden(), route.gardencheckpass(),
-                route.hivebshoot(), route.flowerintake(), route.hivebcheck(), route.flower2prep(),
+        List<Path> paths = new ArrayList<>(Arrays.asList(route.intakegarden(),
+                route.hivebshoot(), route.flowerintake(), route.flower1backout(), route.flower2prep(),
                 route.flowertake()));
         if (made) {
             paths.add(route.hiveashoot());
@@ -118,14 +117,13 @@ public class AutoRouteTest {
     @Test
     public void blueEndsAtTheDrawnPoses() {
         AutoRoute blue = new AutoRoute.Blue();
-        assertAt("start", blue.intakegarden().get(0), 110.4655, 133.1235);
+        assertAt("start", blue.intakegarden().get(0), 103.1185256646604, 133.1235);
         assertAt("intakegarden", blue.intakegarden().endPose(), 133.0, 132.9707); // x 133: old 2 Tip, user 2026-11-22
-        assertAt("gardencheckpass", blue.gardencheckpass().endPose(), 107.1633, 112.3193);
-        assertAt("hivebshoot", blue.hivebshoot().endPose(), 94.70, 19.42);
-        assertAt("flowerintake", blue.flowerintake().endPose(), 94.9125, 13.5716);
-        assertAt("hivebcheck", blue.hivebcheck().endPose(), 121.9821, 44.4043);
+        assertAt("hivebshoot", blue.hivebshoot().endPose(), 94.70, 23.42);
+        assertAt("flowerintake", blue.flowerintake().endPose(), 94.9125, 12.5);
+        assertAt("flower2prep starts at flower1backout", blue.flower2prep().get(0), 94.70, 19.42);
         assertAt("flower2prep", blue.flower2prep().endPose(), 123.4717, 94.3375);
-        assertAt("flowertake", blue.flowertake().endPose(), 127.1933, 93.8924);
+        assertAt("flowertake", blue.flowertake().endPose(), 129.1933, 93.8924);
         assertAt("hiveashoot", blue.hiveashoot().endPose(), 107.6729, 119.4958);
         assertAt("parkmade", blue.parkmade().endPose(), 130.9716, 45.7937);
         assertAt("hivebreshoot", blue.hivebreshoot().endPose(), 94.6085, 21.9730);
@@ -144,7 +142,7 @@ public class AutoRouteTest {
     /**
      * Robot.pickCellBySide aims the turret (and the OV9281 on it) by the robot's y: at each shooting and check pose it
      * must pick the cell the routine means. Blue: A at hiveashoot; B at hivebshoot, flowerintake (start and end),
-     * hivebcheck and hivebreshoot. Red: the same cells (its route is blue turned 180 degrees).
+     * and hivebreshoot. Red: the same cells (its route is blue turned 180 degrees).
      */
     @Test
     public void turretPicksTheRightCellAtEachShotAndTheCheck() {
@@ -153,7 +151,6 @@ public class AutoRouteTest {
             assertCell(alliance, "hivebshoot", route.hivebshoot().endPose(), HiveCell.B);
             assertCell(alliance, "flowerintake start", route.flowerintake().get(0), HiveCell.B);
             assertCell(alliance, "flowerintake end", route.flowerintake().endPose(), HiveCell.B);
-            assertCell(alliance, "hivebcheck", route.hivebcheck().endPose(), HiveCell.B);
             assertCell(alliance, "hiveashoot", route.hiveashoot().endPose(), HiveCell.A);
             assertCell(alliance, "hivebreshoot", route.hivebreshoot().endPose(), HiveCell.B);
         }

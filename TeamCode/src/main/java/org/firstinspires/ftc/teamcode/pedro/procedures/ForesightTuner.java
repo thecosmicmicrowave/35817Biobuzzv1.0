@@ -12,6 +12,7 @@ import com.pedropathing.utils.Angle;
 import com.pedropathing.utils.Utils;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.util.ElapsedTime;
+import com.qualcomm.robotcore.util.RobotLog;
 
 import java.util.*;
 import java.util.function.Function;
@@ -36,17 +37,23 @@ public class ForesightTuner extends Procedure {
         awaitInputs(distanceInput);
 
         double forwardVelocity = runOpMode(new ForwardVelocity(localizerFunction, drivetrainFunction, distance.get()));
+        RobotLog.ii("ForesightTuner", "forwardVelocity = %s", forwardVelocity);
         double strafeVelocity = runOpMode(new StrafeVelocity(localizerFunction, drivetrainFunction, distance.get()));
+        RobotLog.ii("ForesightTuner", "strafeVelocity = %s", strafeVelocity);
 
         Inputs velocityInput = inputs("Velocity", "The velocity to drive to in inches for the Max Achievable Forward and Strafe Deceleration Identifiers");
         Inputs.Field<Double> velocity = velocityInput.d("Velocity").withDefault(30.0);
         awaitInputs(velocityInput);
 
         double forwardDeceleration = runOpMode(new ForwardDeceleration(localizerFunction, drivetrainFunction, velocity.get()));
+        RobotLog.ii("ForesightTuner", "forwardDeceleration = %s", forwardDeceleration);
         double strafeDeceleration = runOpMode(new StrafeDeceleration(localizerFunction, drivetrainFunction, velocity.get()));
+        RobotLog.ii("ForesightTuner", "strafeDeceleration = %s", strafeDeceleration);
 
         List<Double> headingBraking = runOpMode(new HeadingBraking(localizerFunction, drivetrainFunction));
+        RobotLog.ii("ForesightTuner", "headingBraking = %s", headingBraking);
         double heading = runOpMode(new HeadingTuner(localizerFunction, drivetrainFunction));
+        RobotLog.ii("ForesightTuner", "heading = %s", heading);
 
         double headingLinear = headingBraking.get(0);
         double headingQuadratic = headingBraking.get(1);
@@ -57,7 +64,9 @@ public class ForesightTuner extends Procedure {
         double safeDistanceBraking = Math.max(distanceBraking.get(), 15.0);
 
         List<Double> forwardBraking = runOpMode(new ForwardBraking(localizerFunction, drivetrainFunction, headingLinear, headingQuadratic, heading, safeDistanceBraking));
+        RobotLog.ii("ForesightTuner", "forwardBraking = %s", forwardBraking);
         List<Double> strafeBraking = runOpMode(new StrafeBraking(localizerFunction, drivetrainFunction, headingLinear, headingQuadratic, heading, safeDistanceBraking));
+        RobotLog.ii("ForesightTuner", "strafeBraking = %s", strafeBraking);
 
         double forwardLinear = forwardBraking.get(0);
         double forwardQuadratic = forwardBraking.get(1);
@@ -65,7 +74,9 @@ public class ForesightTuner extends Procedure {
         double strafeQuadratic = strafeBraking.get(1);
 
         List<Double> forwardTranslational = runOpMode(new ForwardTranslational(localizerFunction, drivetrainFunction));
+        RobotLog.ii("ForesightTuner", "forwardTranslational = %s", forwardTranslational);
         List<Double> strafeTranslational = runOpMode(new StrafeTranslational(localizerFunction, drivetrainFunction));
+        RobotLog.ii("ForesightTuner", "strafeTranslational = %s", strafeTranslational);
 
         double forwardTranslationalPrimary = forwardTranslational.get(0);
         double forwardTranslationalSecondary = forwardTranslational.get(1);
@@ -157,8 +168,10 @@ class ForwardVelocity extends TuningOpMode<Double> {
         localizer.setPose(Pose.zero());
         localizer.update();
 
+        TunerGuard guard = new TunerGuard(this, localizer, drivetrain, "ForwardVelocity");
         while (!end) {
             localizer.update();
+            guard.check();
             if (Math.abs(localizer.pose().x()) > distance) {
                 end = true;
                 drivetrain.stop();
@@ -215,8 +228,10 @@ class StrafeVelocity extends TuningOpMode<Double> {
         localizer.setPose(Pose.zero());
         localizer.update();
 
+        TunerGuard guard = new TunerGuard(this, localizer, drivetrain, "StrafeVelocity");
         while (!end) {
             localizer.update();
+            guard.check();
             if (Math.abs(localizer.pose().y()) > distance) {
                 end = true;
                 drivetrain.stop();
@@ -278,8 +293,10 @@ class ForwardDeceleration extends TuningOpMode<Double> {
 
         drivetrain.drive(power, false);
 
+        TunerGuard guard = new TunerGuard(this, localizer, drivetrain, "ForwardDeceleration");
         while (!stopping) {
             localizer.update();
+            guard.check();
             double currentVelocity = localizer.twist().toVector2D().x();
             if (Math.abs(currentVelocity) > velocity) {
                 previousVelocity = currentVelocity;
@@ -292,8 +309,10 @@ class ForwardDeceleration extends TuningOpMode<Double> {
 
         boolean end = false;
 
+        guard = new TunerGuard(this, localizer, drivetrain, "ForwardDeceleration braking");
         while (!end) {
             localizer.update();
+            guard.check();
             double currentVelocity = localizer.twist().toVector2D().x();
             long currentTimeNano = System.nanoTime();
             double dt = (currentTimeNano - previousTimeNano) / 1e9;
@@ -369,8 +388,10 @@ class StrafeDeceleration extends TuningOpMode<Double> {
 
         drivetrain.drive(power, false);
 
+        TunerGuard guard = new TunerGuard(this, localizer, drivetrain, "StrafeDeceleration");
         while (!stopping) {
             localizer.update();
+            guard.check();
             double currentVelocity = localizer.twist().toVector2D().y();
             if (Math.abs(currentVelocity) > velocity) {
                 previousVelocity = currentVelocity;
@@ -383,8 +404,10 @@ class StrafeDeceleration extends TuningOpMode<Double> {
 
         boolean end = false;
 
+        guard = new TunerGuard(this, localizer, drivetrain, "StrafeDeceleration braking");
         while (!end) {
             localizer.update();
+            guard.check();
             double currentVelocity = localizer.twist().toVector2D().y();
             long currentTimeNano = System.nanoTime();
             double dt = (currentTimeNano - previousTimeNano) / 1e9;

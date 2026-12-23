@@ -28,7 +28,7 @@ public final class AutoCommands {
     public static double STUCK_SPEED_IN_PER_S = 2.0;
 
     /** Stuck this long = give up the path, hold where it is, go to the next step. */
-    public static double STUCK_MS = 3000;
+    public static double STUCK_MS = 1000;
 
     /** An in-place turn is done once the heading is this close to its target (degrees). */
     public static double TURN_DONE_DEG = 3;
@@ -125,6 +125,21 @@ public final class AutoCommands {
                 .then(robot.intake.stopIntake())
                 .then(Commands.instant(() -> robot.follower().hold(
                         stuck.gaveUp() ? robot.pose() : path.endPose())));
+    }
+
+    /**
+     * Drive + intake at percent power for at most driveMs, then hold where the robot got to and keep intaking for
+     * sitMs, then stop the rollers. For a path aimed past where the robot can get (into a flower): it pushes in, then
+     * sits there taking balls, however far it got.
+     */
+    public static Command driveIntakingFor(Robot robot, Path path, double powerPercent, double driveMs,
+                                           double sitMs) {
+        return limitPower(powerPercent)
+                .then(deadline(follow(robot.follower(), path).raceWith(Commands.waitMs(driveMs)),
+                        robot.intake.intake()))
+                .then(limitPower(100))
+                .then(Commands.instant(() -> robot.follower().hold(robot.pose())))
+                .then(intakeFor(robot, sitMs));
     }
 
     /** Run the intake this long, then stop the rollers. */

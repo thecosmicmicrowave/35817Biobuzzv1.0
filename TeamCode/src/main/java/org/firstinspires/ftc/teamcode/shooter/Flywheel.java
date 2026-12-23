@@ -1,7 +1,6 @@
 package org.firstinspires.ftc.teamcode.shooter;
 
 import com.bylazar.configurables.annotations.Configurable;
-import com.qualcomm.hardware.digitalchickenlabs.OctoQuad;
 
 import org.firstinspires.ftc.teamcode.pedro.SharedOctoQuadLocalizer;
 import org.firstinspires.ftc.teamcode.util.Battery;
@@ -15,7 +14,8 @@ import dev.nextftc.robot.Mechanism;
 import dev.nextftc.units.Units;
 
 /**
- * Two motors on one flywheel; speed from one encoder on the OctoQuad, read in the same I2C transfer as the pose.
+ * Two motors on one flywheel; speed from the encoder in motor 1's hub port (part of the hub bulk read, so it adds no
+ * I2C traffic to the OctoQuad).
  * Speed control runs in periodic(). Mode changes are plain calls (wrap in Commands.instant at the call site).
  */
 @Configurable
@@ -23,27 +23,45 @@ public class Flywheel implements Mechanism {
 
     public static final String MOTOR_1 = "flywheel";
     public static final String MOTOR_2 = "flywheel2";
-    /** Motor directions. Flip live during bring-up (Hardware Test, Checkpoint C), then copy into code. */
+    /**
+     * Motor directions: positive power = the shooting direction (the motors' own backward direction, so motor 1 is
+     * reversed). Flip live during bring-up (Hardware Test), then copy into code.
+     */
     public static boolean MOTOR_1_REVERSED = false;
     public static boolean MOTOR_2_REVERSED = true;
-    /** Off until Hardware Test shows both motors spin the flywheel the same way. */
-    public static boolean USE_MOTOR_2 = false;
+    /** Both motors drive the flywheel. Set false in Panels only to run motor 1 alone. */
+    public static boolean USE_MOTOR_2 = true;
 
     public static final double COUNTS_PER_REV = 28.0;
-    public static final int OCTOQUAD_PORT = 2;
-    /** Flip if RPM reads negative while spinning forward. */
+    /** Flip if RPM reads negative while shooting. */
     public static boolean ENCODER_REVERSED = true;
-    /** OctoQuad speed window, ms (1-255). One count per 50 ms is about 43 RPM. */
-    public static int VELOCITY_WINDOW_MS = 50;
 
-    public static double KS_VOLTS = 1.4145;
-    public static double KV_VOLTS_PER_RPM = 0.0020984;
-    public static double KP_VOLTS_PER_RPM = 0.01;
-    public static double KI_VOLTS = 0.0;
+    public static double KS_VOLTS = 3.0481;
+    public static double KV_VOLTS_PER_RPM = 0.0034654;
+    public static double KP_VOLTS_PER_RPM = 0.04; // 2026-12-10: was 0.02; volley dips ~90 -> ~55 RPM, recovery ~600 -> ~450 ms
+    /**
+     * Integral gain, volts per RPM-second. Without it the wheel settled 100-150 RPM low on a drained battery and above
+     * target on a fresh one: the feedforward only fits one battery voltage. 0 = off.
+     */
+    public static double KI_VOLTS = 0.01;
     public static double KD_VOLTS = 0.0;
     public static double I_MAX_VOLTS = 1.5;
-    /** Further below target than this = full power. */
-    public static double BANG_BANG_RPM = 100;
+    /**
+     * The integral only adds up while the error is under this, RPM (it holds its value outside). 2026-12-10: a ball's
+     * dip wound it up, the wheel ran past target after recovering and the middle balls of a volley went long.
+     * 0 = always adds up (old behavior).
+     */
+    public static double I_ZONE_RPM = 80;
+    /**
+     * Further below target than this = full power. Full power stops this far short so the wheel's momentum carries it
+     * the rest of the way instead of past the target (100 overshot by 100-200 RPM).
+     */
+    public static double BANG_BANG_RPM = 250;
+    /**
+     * "Full power" below target, as volts: the same push on any battery (power = this / battery, at most 1). A fresh
+     * 13+ V battery at power 1 spun up harder and overshot further.
+     */
+    public static double BANG_BANG_VOLTS = 12.0;
     public static double RPM_TOLERANCE = 60;
     public static double AT_SPEED_DEBOUNCE_S = 0.1;
     public static double IDLE_RPM = 1000;
@@ -58,9 +76,10 @@ public class Flywheel implements Mechanism {
     private final Debouncer atSpeedDebouncer =
             new Debouncer(AT_SPEED_DEBOUNCE_S, Debouncer.DebounceType.RISING);
 
+    /** Motor 1's hub encoder as RPM, before ENCODER_REVERSED. Package-private so unit tests can run without hardware. */
+    DoubleSupplier encoderRpm = () -> motor1.getEncoderVelocity().into(Units.RotationsPerMinute);
     private SharedOctoQuadLocalizer octoQuad;
-    private int appliedWindowMs = -1;
-    private boolean appliedReversed = false;
+    private long badReadsAtStart = 0;
 
     private Mode mode = Mode.OFF;
     private double trackingRpm = 0;
@@ -74,7 +93,6 @@ public class Flywheel implements Mechanism {
     private double integral = 0;
     private double lastError = 0;
     private long lastNanos = 0;
-    private int badReads = 0;
 
     public Flywheel(Battery battery) {
         this.battery = battery;
@@ -82,8 +100,8 @@ public class Flywheel implements Mechanism {
     }
 
     /**
-     * Fresh motor objects each OpMode (Robot.bindHardware). A NextMotor looks its device up once and keeps it, and
-     * after a Driver Station "Restart Robot" or a config activation that device belongs to a closed hardware map.
+     * Makes the motors. Called once, from the constructor: the Robot keeps them for the app session (see
+     * Robot.bindHardware), so their first-use setup reaches the hub only in the first OpMode.
      */
     public void bindMotors() {
         motor1 = new NextMotor(MOTOR_1, Units.Rotations.of(1.0 / COUNTS_PER_REV), POWER_CACHE_TOLERANCE);
@@ -92,12 +110,14 @@ public class Flywheel implements Mechanism {
         motor2.setZeroPowerBehavior(NextMotor.ZeroPowerBehavior.FLOAT);
     }
 
-    /** Call each OpMode after the follower exists. */
+    /**
+     * Call each OpMode after the follower exists. Only for badReads(): the flywheel speed comes from the hub, but the
+     * OctoQuad bad read count is still shown with the flywheel.
+     */
     public void useOctoQuad(SharedOctoQuadLocalizer localizer) {
         octoQuad = localizer;
-        appliedWindowMs = -1;
+        badReadsAtStart = localizer == null ? 0 : localizer.badEncoderReads();
         rpm = 0;
-        applyEncoderSettings();
     }
 
     /** Known state for a new OpMode: off, controller cleared. */
@@ -110,7 +130,7 @@ public class Flywheel implements Mechanism {
         integral = 0;
         lastError = 0;
         lastNanos = 0;
-        badReads = 0;
+        badReadsAtStart = octoQuad == null ? 0 : octoQuad.badEncoderReads();
         atSpeed = false;
         atSpeedDebouncer.calculate(false);
         writePowers(0, 0);
@@ -120,7 +140,6 @@ public class Flywheel implements Mechanism {
 
     @Override
     public void periodic() {
-        applyEncoderSettings();
         readRpm();
         long now = System.nanoTime();
         double dt = lastNanos == 0 ? 0 : Math.min((now - lastNanos) / 1e9, 0.1);
@@ -204,8 +223,9 @@ public class Flywheel implements Mechanism {
         return motor1.getThrottle();
     }
 
+    /** OctoQuad reads with a bad checksum since useOctoQuad() or reset() (diagnostics; the flywheel no longer uses them). */
     public int badReads() {
-        return badReads;
+        return octoQuad == null ? 0 : (int) (octoQuad.badEncoderReads() - badReadsAtStart);
     }
 
     /** Whether motor 2 runs with motor 1 (USE_MOTOR_2). The Flywheel Tuner drives the motors the same way. */
@@ -252,9 +272,11 @@ public class Flywheel implements Mechanism {
         if (error > BANG_BANG_RPM) {
             integral = 0;
             lastError = error;
-            return 1.0;
+            return MathUtil.clamp(BANG_BANG_VOLTS / Math.max(battery.volts(), 6.0), 0, 1);
         }
-        integral += error * dt;
+        if (I_ZONE_RPM <= 0 || Math.abs(error) < I_ZONE_RPM) {
+            integral += error * dt;
+        }
         if (KI_VOLTS > 0) {
             double maxIntegral = I_MAX_VOLTS / KI_VOLTS;
             integral = MathUtil.clamp(integral, -maxIntegral, maxIntegral);
@@ -271,31 +293,8 @@ public class Flywheel implements Mechanism {
         motor2.setThrottle(MathUtil.safePower(power2) * (MOTOR_2_REVERSED ? -1 : 1));
     }
 
-    private void applyEncoderSettings() {
-        if (octoQuad == null) {
-            return;
-        }
-        int window = (int) MathUtil.clamp(VELOCITY_WINDOW_MS,
-                OctoQuad.MIN_VELOCITY_MEASUREMENT_INTERVAL_MS, OctoQuad.MAX_VELOCITY_MEASUREMENT_INTERVAL_MS);
-        if (window != appliedWindowMs || ENCODER_REVERSED != appliedReversed) {
-            octoQuad.octoQuad.setSingleEncoderDirection(OCTOQUAD_PORT,
-                    ENCODER_REVERSED ? OctoQuad.EncoderDirection.REVERSE : OctoQuad.EncoderDirection.FORWARD);
-            octoQuad.octoQuad.setSingleVelocitySampleInterval(OCTOQUAD_PORT, window);
-            appliedWindowMs = window;
-            appliedReversed = ENCODER_REVERSED;
-        }
-    }
-
+    /** Motor 1's hub encoder, counts per second as RPM (bulk read; no OctoQuad traffic). */
     private void readRpm() {
-        if (octoQuad == null || appliedWindowMs <= 0) {
-            return;
-        }
-        OctoQuad.EncoderDataBlock data = octoQuad.encoderData();
-        if (!data.crcOk) {
-            badReads++;
-            return;
-        }
-        double countsPerSecond = data.velocities[OCTOQUAD_PORT] * (1000.0 / appliedWindowMs);
-        rpm = countsPerSecond / COUNTS_PER_REV * 60.0;
+        rpm = encoderRpm.getAsDouble() * (ENCODER_REVERSED ? -1 : 1);
     }
 }

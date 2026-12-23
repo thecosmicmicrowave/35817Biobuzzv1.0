@@ -8,6 +8,7 @@ import com.pedropathing.math.Pose;
 
 import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.field.Field;
+import org.firstinspires.ftc.teamcode.field.FieldObstacles;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -24,6 +25,7 @@ public class BallPickerTest {
     private double[] saved;
     private int savedMax;
     private double[] savedFrame;
+    private double[] savedObstacles;
 
     @Before
     public void setUp() {
@@ -49,6 +51,7 @@ public class BallPickerTest {
         Field.FRAME_MAX_X = 91.5 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MIN_Y = 47.3 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MAX_Y = 96.7 - (144 - Field.SIZE_IN) / 2;
+        savedObstacles = FieldObstacles.openFloor(); // open floor; obstacle tests put the real ones back
     }
 
     @After
@@ -69,6 +72,7 @@ public class BallPickerTest {
         Field.FRAME_MAX_X = savedFrame[1];
         Field.FRAME_MIN_Y = savedFrame[2];
         Field.FRAME_MAX_Y = savedFrame[3];
+        FieldObstacles.restore(savedObstacles);
     }
 
     private static FloorBall ball(double x, double y) {
@@ -280,12 +284,6 @@ public class BallPickerTest {
     // ---- safety ----
 
     @Test
-    public void anOrderWhoseCurveSwingsIntoTheHiveFrameIsRejected() {
-        // Up to a ball by the far wall, then back down: the hairpin swings left into the frame.
-        assertBulgingOrderIsRejected(new Pose(108, 66, Math.toRadians(120)), balls(ball(102, 121), ball(114, 60)));
-    }
-
-    @Test
     public void anOrderWhoseCurveSwingsIntoAWallIsRejected() {
         // Down to a ball by the right wall, then back up: the hairpin swings into the right wall.
         assertBulgingOrderIsRejected(new Pose(125, 95, Math.toRadians(313)), balls(ball(124, 36), ball(109, 100)));
@@ -449,10 +447,20 @@ public class BallPickerTest {
     }
 
     @Test
-    public void aBallThatPutsTheRobotInTheHiveFrameIsNotPicked() {
-        // Ball 3 in past the frame's right edge: with the centre over it the 9.70 in front bumper is in the frame.
+    public void aBallThatPutsTheRobotOnTheHiveRailIsNotPicked() {
+        // Ball 3 in past the rail's outer edge: with the centre over it the 9.70 in front bumper is on the rail.
+        FieldObstacles.useDefaults();
         Pose start = new Pose(115, 70, Math.PI);
-        assertTrue(BallPicker.route(start, balls(ball(Field.FRAME_MAX_X + 3, 70)), Alliance.BLUE, 4).isEmpty());
+        assertTrue(BallPicker.route(start, balls(ball(Field.BLUE_RAIL_MAX_X + 3, 70)), Alliance.BLUE, 4).isEmpty());
+    }
+
+    @Test
+    public void aBallUnderTheHiveIsNotReachedInOneCurveFromPoint2() {
+        // One curve from the Quality Control Vision watch spot cannot get round the rail's end to a ball under the
+        // hive: the pickup detours first (FloorCommandsTest).
+        FieldObstacles.useDefaults();
+        Pose start = new Pose(114.4942, 21.764, Math.PI);
+        assertTrue(BallPicker.route(start, balls(ball(84, 60)), Alliance.BLUE, 4).isEmpty());
     }
 
     @Test
@@ -516,13 +524,14 @@ public class BallPickerTest {
 
     @Test
     public void theAllocationFreeFootprintCheckAgreesWithField() {
+        FieldObstacles.useDefaults();
         int checked = 0;
         for (double x = -2; x <= Field.SIZE_IN + 2; x += 1.25) {
             for (double y = -2; y <= Field.SIZE_IN + 2; y += 1.25) {
                 for (int deg = 0; deg < 360; deg += 15) {
                     double h = Math.toRadians(deg);
                     boolean field = Field.insideWalls(x, y, h, BallPicker.WALL_MARGIN_IN)
-                            && Field.clearOfFrame(x, y, h, 0);
+                            && Field.clearOfObstacles(x, y, h);
                     assertEquals(String.format(Locale.US, "(%.2f, %.2f, %d deg)", x, y, deg), field,
                             BallPicker.footprintFits(x, y, h));
                     checked++;

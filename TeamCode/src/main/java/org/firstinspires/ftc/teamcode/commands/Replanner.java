@@ -11,6 +11,8 @@ import org.firstinspires.ftc.teamcode.vision.BallTracker;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -32,6 +34,10 @@ import java.util.List;
  *     at once: the pickup ends where the robot is (held()), short of the extra balls (stopping with fewer is right).
  *     At most FloorCommands.MAX_SAFETY_REPLANS safety switches; past that cap it holds. MAX_REPLANS never blocks a
  *     safety re-plan.</li>
+ * <li>NECTAR: the nectar seen now is passed in too (never taken, never left out). A nectar new since the last plan or
+ *     check, or one that moved more than REPLAN_SHIFT_IN, is a change and checks at once. If the rest of the plan
+ *     would come within the nectar clearance of any nectar (BallPicker.rest: Rest.nectar), that is a safety re-plan
+ *     (reason NECTAR, first among the reasons) to a plan clear of all of it, or a hold.</li>
  * <li>Otherwise (the rest is allowed) the old rule: plan from the live pose for the room left and switch only if it
  *     takes more, at most FloorCommands.MAX_REPLANS switches.</li>
  * <li>Balls inside the footprint at the live pose are left out of both (the robot is already over them; with them
@@ -49,6 +55,8 @@ final class Replanner {
     static final String EXTRAS = "extras";
     /** safetyReason(): the rest would push a ball. */
     static final String BUMP = "bump";
+    /** safetyReason(): the rest would come within the nectar clearance of a nectar (BallPicker.nectarClear). */
+    static final String NECTAR = "nectar";
     /** The robot within this of where a stage's back-up ends = the back-up is done (Pedro stops a little short). */
     static final double BACKUP_DONE_IN = 2;
 
@@ -56,6 +64,11 @@ final class Replanner {
     private final int maxBalls;
     private BallPlan plan = BallPlan.EMPTY;
     private List<FloorBall> known = new ArrayList<>();
+    /** The nectar known at the last plan or check. */
+    private List<FloorBall> knownNectar = new ArrayList<>();
+    /** nectarChanged()'s matching marks, reused (it runs every loop while nectar is in view). */
+    private boolean[] usedNow = new boolean[0];
+    private boolean[] usedKnown = new boolean[0];
     private final List<FloorBall> taken = new ArrayList<>();
     private long lastCheckMs;
     private boolean boundary;
@@ -74,10 +87,16 @@ final class Replanner {
         this.maxBalls = maxBalls;
     }
 
-    /** The first plan, made at nowMs from these balls. */
+    /** The first plan, made at nowMs from these balls (no nectar seen). */
     void start(BallPlan first, List<FloorBall> seen, long nowMs) {
+        start(first, seen, Collections.<FloorBall>emptyList(), nowMs);
+    }
+
+    /** The first plan, made at nowMs from these balls, clear of this nectar. */
+    void start(BallPlan first, List<FloorBall> seen, List<FloorBall> nectar, long nowMs) {
         plan = first == null ? BallPlan.EMPTY : first;
         known = new ArrayList<>(seen);
+        knownNectar = new ArrayList<>(nectar);
         lastCheckMs = nowMs;
         stage = 0;
         sample = 0;
@@ -159,10 +178,20 @@ final class Replanner {
      * hold (held()) it is always null: the caller ends the pickup where the robot is.
      */
     BallPlan check(Pose live, List<FloorBall> seen, long nowMs) {
+        return check(live, seen, Collections.<FloorBall>emptyList(), nowMs);
+    }
+
+    /**
+     * check() with the nectar seen now: a nectar new since the last plan or check (or one that moved more than
+     * REPLAN_SHIFT_IN) is a change, and checks at once (no REPLAN_MIN_MS wait); if the rest of the plan then comes
+     * too close to any nectar it is a SAFETY re-plan (reason NECTAR) clear of all of it, or a hold.
+     */
+    BallPlan check(Pose live, List<FloorBall> seen, List<FloorBall> nectar, long nowMs) {
         if (held) {
             return null;
         }
-        if (!boundary && nowMs - lastCheckMs < FloorCommands.REPLAN_MIN_MS) {
+        boolean nectarNews = nectarChanged(nectar);
+        if (!boundary && !nectarNews && nowMs - lastCheckMs < FloorCommands.REPLAN_MIN_MS) {
             return null;
         }
         boundary = false;
@@ -173,10 +202,11 @@ final class Replanner {
                 left.add(b);
             }
         }
-        if (!changed(left)) {
+        if (!nectarNews && !changed(left)) {
             return null;
         }
         known = left;
+        knownNectar = new ArrayList<>(nectar);
         // Leave out balls the robot is already over (inside the footprint at the live pose).
         double hx = Math.cos(live.heading());
         double hy = Math.sin(live.heading());
@@ -190,16 +220,19 @@ final class Replanner {
         boolean backups = ahead.size() == left.size();
         advance(live);
         int room = maxBalls - taken.size();
-        BallPicker.Rest rest = BallPicker.rest(plan, stage, sample, backedUp, ahead, alliance);
+        BallPicker.Rest rest = BallPicker.rest(plan, stage, sample, backedUp, ahead, nectar, alliance);
         int still = rest.taken.size();
-        boolean bump = !rest.bumped.isEmpty();        if (bump || still > room) {
-            FloorBall firstExtra = still > room ? rest.taken.get(Math.max(0, room)) : null;
-            return safety(live, ahead, room, bump, firstExtra, backups);
+        boolean bump = !rest.bumped.isEmpty();
+        boolean nearNectar = !rest.nectar.isEmpty();
+        if (nearNectar || bump || still > room) {
+            FloorBall firstExtra = still > Math.max(0, room) ? rest.taken.get(Math.max(0, room)) : null;
+            String reason = nearNectar ? NECTAR : bump ? BUMP : EXTRAS;
+            return safety(live, ahead, nectar, room, reason, firstExtra, backups);
         }
         if (replans >= FloorCommands.MAX_REPLANS || room <= still) {
             return null;
         }
-        BallPlan next = planFrom(live, ahead, room, backups);
+        BallPlan next = planFrom(live, ahead, nectar, room, backups);
         if (next == null || BallPicker.compareCounts(taken.size() + next.covered().size(), taken.size() + still,
                 maxBalls) <= 0) {
             return null;
@@ -215,11 +248,10 @@ final class Replanner {
      * a push only); if the robot is already within ROBOT_FRONT_IN + GRAB_AHEAD_IN of it, the hold may be too late to
      * leave it, and the reason says "late".
      */
-    private BallPlan safety(Pose live, List<FloorBall> ahead, int room, boolean bump, FloorBall firstExtra,
-                            boolean backups) {
-        String reason = bump ? BUMP : EXTRAS;
+    private BallPlan safety(Pose live, List<FloorBall> ahead, List<FloorBall> nectar, int room, String reason,
+                            FloorBall firstExtra, boolean backups) {
         BallPlan next = safetyReplans >= FloorCommands.MAX_SAFETY_REPLANS ? null
-                : planFrom(live, ahead, room, backups);
+                : planFrom(live, ahead, nectar, room, backups);
         if (next != null && !next.isEmpty()) {
             safetyReplans++;
             safetyReason = reason;
@@ -234,13 +266,13 @@ final class Replanner {
         return null;
     }
 
-    private BallPlan planFrom(Pose live, List<FloorBall> balls, int room, boolean backups) {
+    private BallPlan planFrom(Pose live, List<FloorBall> balls, List<FloorBall> nectar, int room, boolean backups) {
         if (room <= 0) {
             return BallPlan.EMPTY;
         }
         try {
             // Mid-drive: stage 1 may back up over the floor just driven (unless a ball was left out under the robot).
-            return BallPicker.plan(live, balls, alliance, room, backups, backups);
+            return BallPicker.plan(live, balls, nectar, alliance, room, backups, backups);
         } catch (RuntimeException e) {
             return null;
         }
@@ -274,10 +306,44 @@ final class Replanner {
         return false;
     }
 
+    /**
+     * A nectar now that is new (left over after matching, as unmatched()) or that moved more than REPLAN_SHIFT_IN
+     * from the known nectar nearest it within SCAN_MERGE_IN.
+     */
+    private boolean nectarChanged(List<FloorBall> nectar) {
+        if (nectar.isEmpty()) {
+            return false;
+        }
+        // Runs every loop while nectar is in view: the matching marks reuse two arrays (no allocation).
+        if (usedNow.length < nectar.size()) {
+            usedNow = new boolean[nectar.size() * 2];
+        }
+        if (usedKnown.length < knownNectar.size()) {
+            usedKnown = new boolean[knownNectar.size() * 2];
+        }
+        if (unmatched(nectar, knownNectar, usedNow, usedKnown)) {
+            return true;
+        }
+        for (FloorBall n : nectar) {
+            int i = near(knownNectar, n, FloorCommands.SCAN_MERGE_IN);
+            if (i >= 0 && Math.hypot(knownNectar.get(i).x - n.x, knownNectar.get(i).y - n.y)
+                    > FloorCommands.REPLAN_SHIFT_IN) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** True if some ball now is left over once each known ball has taken the nearest unclaimed one within range. */
     private static boolean unmatched(List<FloorBall> now, List<FloorBall> known) {
-        boolean[] usedNow = new boolean[now.size()];
-        boolean[] usedKnown = new boolean[known.size()];
+        return unmatched(now, known, new boolean[now.size()], new boolean[known.size()]);
+    }
+
+    /** unmatched() with the marks in these arrays (at least now.size() and known.size() long; cleared here). */
+    private static boolean unmatched(List<FloorBall> now, List<FloorBall> known, boolean[] usedNow,
+                                     boolean[] usedKnown) {
+        Arrays.fill(usedNow, false);
+        Arrays.fill(usedKnown, false);
         double radius = FloorCommands.SCAN_MERGE_IN;
         while (true) {
             int bi = -1;
@@ -305,8 +371,8 @@ final class Replanner {
             usedNow[bi] = true;
             usedKnown[bj] = true;
         }
-        for (boolean u : usedNow) {
-            if (!u) {
+        for (int i = 0; i < now.size(); i++) {
+            if (!usedNow[i]) {
                 return true;
             }
         }
@@ -323,7 +389,7 @@ final class Replanner {
         return safetyReplans;
     }
 
-    /** Why the last safety re-plan or hold came: EXTRAS, BUMP (+ " (late)" for a hold already close), or "". */
+    /** Why the last safety re-plan or hold came: NECTAR, EXTRAS, BUMP (+ " (late)" for a late hold), or "". */
     String safetyReason() {
         return safetyReason;
     }

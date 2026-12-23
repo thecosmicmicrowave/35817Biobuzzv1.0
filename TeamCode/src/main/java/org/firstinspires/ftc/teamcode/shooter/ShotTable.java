@@ -35,6 +35,15 @@ public final class ShotTable {
     /** Same as RPM_FIT_DEGREE, for the hood. 0: the hood sits at its 0.908 limit up close, which a curve fits badly. */
     public static int HOOD_FIT_DEGREE = 0;
 
+    /**
+     * True = RPM and hood both follow a least-squares quartic (degree 4) through POINTS instead of RPM_FIT_DEGREE /
+     * HOOD_FIT_DEGREE. On by default (2026-12-12); switched only from Panels or teleop gamepad 2 Y, so it is on after
+     * every robot restart; once switched it stays that way across OpModes (autos included). Past the tuned distances the curve clamps to the
+     * end; the hood is still kept inside its travel by Hood.
+     */
+    public static boolean QUARTIC_FIT = true;
+    public static final int QUARTIC_DEGREE = 4;
+
     /** Flywheel center above the floor, inches (CAD). */
     public static double LAUNCH_HEIGHT_IN = 12.5;
     /** Middle of the up cell's opening, inches (manual figure 9-10). */
@@ -75,7 +84,7 @@ public final class ShotTable {
             point(61.00, 114.75, 1300, 0.775), // 35 in
             point(57.47, 118.28, 1350, 0.735), // 40 in
             point(53.93, 121.82, 1375, 0.610), // 45 in
-            point(50.39, 125.36, 1425, 0.515), // 50 in
+            point(50.39, 125.36, 1425, 0.450), // 50 in
             point(46.86, 128.89, 1450, 0.505), // 55 in
             point(43.32, 132.43, 1475, 0.430), // 60 in
             point(39.79, 135.96, 1500, 0.430))); // 65 in
@@ -88,6 +97,14 @@ public final class ShotTable {
     private static double builtForY = Double.NaN;
     private static int builtForRpmDegree = -1;
     private static int builtForHoodDegree = -1;
+
+    public static int rpmDegree() {
+        return QUARTIC_FIT ? QUARTIC_DEGREE : RPM_FIT_DEGREE;
+    }
+
+    public static int hoodDegree() {
+        return QUARTIC_FIT ? QUARTIC_DEGREE : HOOD_FIT_DEGREE;
+    }
 
     /** Distance -> flywheel RPM, from POINTS and where cell A is now. */
     public static LinearTable rpmTable() {
@@ -104,8 +121,10 @@ public final class ShotTable {
     private static synchronized void rebuildIfTheGoalMoved() {
         double cellX = Field.cellX(Alliance.BLUE, HiveCell.A);
         double cellY = Field.cellY(Alliance.BLUE, HiveCell.A);
+        int rpmDegree = rpmDegree();
+        int hoodDegree = hoodDegree();
         if (rpmTable != null && cellX == builtForX && cellY == builtForY
-                && RPM_FIT_DEGREE == builtForRpmDegree && HOOD_FIT_DEGREE == builtForHoodDegree) {
+                && rpmDegree == builtForRpmDegree && hoodDegree == builtForHoodDegree) {
             return;
         }
         LinearTable rpm = new LinearTable();
@@ -125,15 +144,15 @@ public final class ShotTable {
         }
         rpmTable = rpm;
         hoodTable = hood;
-        rpmFit = RPM_FIT_DEGREE > 0 ? PolyFit.fit(distances, rpms, RPM_FIT_DEGREE) : null;
-        hoodFit = HOOD_FIT_DEGREE > 0 ? PolyFit.fit(distances, hoods, HOOD_FIT_DEGREE) : null;
+        rpmFit = rpmDegree > 0 ? PolyFit.fit(distances, rpms, rpmDegree) : null;
+        hoodFit = hoodDegree > 0 ? PolyFit.fit(distances, hoods, hoodDegree) : null;
         builtForX = cellX;
         builtForY = cellY;
-        builtForRpmDegree = RPM_FIT_DEGREE;
-        builtForHoodDegree = HOOD_FIT_DEGREE;
+        builtForRpmDegree = rpmDegree;
+        builtForHoodDegree = hoodDegree;
     }
 
-    /** The least-squares RPM curve in use, or null while RPM interpolates (RPM_FIT_DEGREE 0 or too few points). */
+    /** The least-squares RPM curve in use, or null while RPM interpolates (degree 0 or too few points). */
     public static synchronized PolyFit rpmFit() {
         rebuildIfTheGoalMoved();
         return rpmFit;
@@ -166,22 +185,23 @@ public final class ShotTable {
 
     /**
      * Distance -> ball flight time (turret to the cell rim), seconds; empty = physics estimate.
-     * 2026-12-02, from a projectile model with drag fitted to the 9 retuned POINTS (each must hit the cell, all
-     * within 3 in) and two 240 fps volleys (39.2 in measured 0.42 s, model 0.46; 51.2 in measured 0.54 s, model 0.52).
-     * Fit: launch angle 62.8 deg at hood 0.75, +24.6 deg per 1.0 of hood; exit speed 0.230 in/s per RPM; drag
-     * 0.0106 / in. Each row is the flight at that point's RPM and hood. Re-make these rows when POINTS change. Past
-     * either end the time clamps.
+     * 2026-12-02, from three 240 fps videos, launch to the ball crossing the cell rim (each ball of a volley is
+     * slower: the flywheel drops): 45 in (1375 rpm, hood 0.61) 0.55 and 0.60 s; 55 in (1450, 0.505) 0.42, 0.52 and
+     * 0.55 s; 60 in (1475, 0.43) 0.53, 0.49, 0.52 and 0.55 s. Rows: the averages, 45 in 0.58, 55 in 0.50, 60 in 0.52;
+     * 50 in between. Far shots are flatter and faster, so they land sooner than the 45 in arc. 25-40 in:
+     * physicsFlightTimeS (the slowest arc that reaches the cell, which matched 45 in), not measured. 65 in: 0.52 as
+     * at 60 in (same hood), not measured. Past either end the time clamps.
      */
     public static final LinearTable FLIGHT_S = new LinearTable()
-            .put(25.0, 0.294)
-            .put(30.0, 0.360)
-            .put(35.0, 0.380)
-            .put(40.0, 0.420)
-            .put(45.0, 0.427)
-            .put(50.0, 0.438)
-            .put(55.0, 0.487)
-            .put(60.0, 0.509)
-            .put(65.0, 0.563);
+            .put(25.0, 0.525)
+            .put(30.0, 0.537)
+            .put(35.0, 0.551)
+            .put(40.0, 0.565)
+            .put(45.0, 0.580)
+            .put(50.0, 0.540)
+            .put(55.0, 0.500)
+            .put(60.0, 0.520)
+            .put(65.0, 0.520);
 
     private ShotTable() {
     }

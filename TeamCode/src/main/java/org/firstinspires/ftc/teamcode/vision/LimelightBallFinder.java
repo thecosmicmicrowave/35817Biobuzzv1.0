@@ -21,14 +21,30 @@ import java.util.function.LongSupplier;
  * per poll, never sleeping); look() is the same look, blocking. watch() looks while the robot moves: each result is
  * placed with the pose at its capture time and fused in field inches (BallTracker). Opened by autos only; a missing or
  * failing device gives a no-camera finder instead.
+ * <p>
+ * Nectar (RED_NECTAR_CLASS, BLUE_NECTAR_CLASS) goes through the same steps on its own (its own fuse / tracker, so a
+ * pollen and a nectar never merge), placed with BallGeometry.NECTAR_RADIUS_IN, and comes out as nectar() on a look or
+ * a watch: obstacles for the planner, never balls to take.
  */
 @Configurable
 public final class LimelightBallFinder implements BallFinder {
 
     public static String DEVICE_NAME = "limelight";
     public static int PIPELINE = 0;
+    /**
+     * Teleop parks the Limelight on this pipeline (set it up in the Limelight web page as the lightest one: lowest
+     * resolution and frame rate, no detector) so it does less work while nobody reads it. Autos switch back to
+     * PIPELINE when they open it. -1 = leave the Limelight alone.
+     */
+    public static int IDLE_PIPELINE = 9;
     /** Hive Vision v2.0.0 labels.txt: yellow_pollen, red_nectar, blue_nectar. */
     public static String BALL_CLASS = "yellow_pollen";
+    /**
+     * Nectar classes (either colour jams the intake): kept apart from pollen as obstacles the planner stays clear of,
+     * placed with BallGeometry.NECTAR_RADIUS_IN. Same MIN_CONFIDENCE as pollen.
+     */
+    public static String RED_NECTAR_CLASS = "red_nectar";
+    public static String BLUE_NECTAR_CLASS = "blue_nectar";
     /** Detector confidence cutoff (Hive Vision suggests 0.30-0.40 on the dashboard; far balls score low). */
     public static double MIN_CONFIDENCE = 0.35;
     public static int FRAMES = 5;
@@ -110,6 +126,12 @@ public final class LimelightBallFinder implements BallFinder {
      * balls: a pair touching at an angle is only moderately wider AND taller than one ball.
      */
     public static double AREA_FACTOR = 1.8;
+    /**
+     * A box shorter than this many times one ball's expected angular height is a ball with its lower part hidden (behind
+     * a flower, a rail, another robot's bumper): its centre then sits too high and reads too far away, so the ball is
+     * placed from the box's top edge instead (unoccludedTy). 0 = off.
+     */
+    public static double OCCLUDED_HEIGHT_FACTOR = 0;
 
     /** split() output, index 5: one ball; split because wide (rw at least WIDE_BOX_FACTOR); split by tall/area. */
     static final int ONE = 0;
@@ -155,13 +177,23 @@ public final class LimelightBallFinder implements BallFinder {
      * width and height. NaN when the box centre is not on the floor in range.
      */
     static double oneBallDeg(double tx, double ty) {
-        FloorBall b = BallGeometry.toField(tx, ty, new Pose(0, 0, 0));
+        return oneBallDeg(tx, ty, BallGeometry.BALL_RADIUS_IN);
+    }
+
+    /** oneBallDeg for a ball of this radius, inches (nectar: BallGeometry.NECTAR_RADIUS_IN). */
+    static double oneBallDeg(double tx, double ty, double radiusIn) {
+        FloorBall b = BallGeometry.toField(tx, ty, new Pose(0, 0, 0), radiusIn);
         if (b == null) {
             return Double.NaN;
         }
         double ground = Math.hypot(b.x - BallGeometry.CAM_FORWARD_IN, b.y - BallGeometry.CAM_LEFT_IN);
-        double d = Math.hypot(ground, BallGeometry.CAM_HEIGHT_IN - BallGeometry.BALL_RADIUS_IN);
-        return 2 * Math.toDegrees(Math.asin(Math.min(1, BallGeometry.BALL_RADIUS_IN / d)));
+        double d = Math.hypot(ground, BallGeometry.CAM_HEIGHT_IN - radiusIn);
+        return 2 * Math.toDegrees(Math.asin(Math.min(1, radiusIn / d)));
+    }
+
+    /** True for a nectar class (RED_NECTAR_CLASS or BLUE_NECTAR_CLASS). */
+    static boolean isNectar(String className) {
+        return RED_NECTAR_CLASS.equals(className) || BLUE_NECTAR_CLASS.equals(className);
     }
 
     /** {rw, rh}: the box's width and height over one ball's expected angle at its range (NaN where unknown). */
@@ -171,6 +203,31 @@ public final class LimelightBallFinder implements BallFinder {
 
     private static double[] ratios(double widthDeg, double heightDeg, double one) {
         return new double[] {widthDeg / one, heightDeg / one};
+    }
+
+    /**
+     * The ball centre's ty (degrees) for a box of this height: ty itself, unless the box is shorter than
+     * OCCLUDED_HEIGHT_FACTOR x one ball's angle (the bottom hidden). Then the top edge (ty + heightDeg / 2) is taken
+     * as the ball's top and the centre put one ball radius (angular, at the range that gives) below it.
+     */
+    static double unoccludedTy(double tx, double ty, double heightDeg, double radiusIn) {
+        if (!(OCCLUDED_HEIGHT_FACTOR > 0) || Double.isNaN(heightDeg) || heightDeg <= 0) {
+            return ty;
+        }
+        double one = oneBallDeg(tx, ty, radiusIn);
+        if (Double.isNaN(one) || heightDeg >= OCCLUDED_HEIGHT_FACTOR * one) {
+            return ty;
+        }
+        double top = ty + heightDeg / 2;
+        double centre = ty;
+        for (int i = 0; i < 8; i++) {
+            double size = oneBallDeg(tx, centre, radiusIn);
+            if (Double.isNaN(size)) {
+                return ty;
+            }
+            centre = top - size / 2;
+        }
+        return centre;
     }
 
     /** One detector box with a known width only (height unknown): see the full split(). */
@@ -196,7 +253,17 @@ public final class LimelightBallFinder implements BallFinder {
      * </ul>
      */
     static List<double[]> split(double tx, double ty, double confidence, double widthDeg, double heightDeg) {
-        double one = oneBallDeg(tx, ty);
+        return split(tx, ty, confidence, widthDeg, heightDeg, BallGeometry.BALL_RADIUS_IN);
+    }
+
+    /**
+     * split() for balls of this radius, inches (nectar: BallGeometry.NECTAR_RADIUS_IN): the box is measured against
+     * one such ball's angle, and a half is "on the floor" with its centre that high.
+     */
+    static List<double[]> split(double tx, double ty, double confidence, double widthDeg, double heightDeg,
+                                double radiusIn) {
+        ty = unoccludedTy(tx, ty, heightDeg, radiusIn);
+        double one = oneBallDeg(tx, ty, radiusIn);
         double[] r = ratios(widthDeg, heightDeg, one);
         double rw = r[0];
         double rh = r[1];
@@ -218,8 +285,8 @@ public final class LimelightBallFinder implements BallFinder {
                 a = new double[] {tx - off, ty};
                 b = new double[] {tx + off, ty};
             }
-            boolean aOn = BallGeometry.toField(a[0], a[1], new Pose(0, 0, 0)) != null;
-            boolean bOn = BallGeometry.toField(b[0], b[1], new Pose(0, 0, 0)) != null;
+            boolean aOn = BallGeometry.toField(a[0], a[1], new Pose(0, 0, 0), radiusIn) != null;
+            boolean bOn = BallGeometry.toField(b[0], b[1], new Pose(0, 0, 0), radiusIn) != null;
             if (aOn && !bOn) {
                 b = a;
             } else if (bOn && !aOn) {
@@ -318,6 +385,21 @@ public final class LimelightBallFinder implements BallFinder {
         }, System::nanoTime);
     }
 
+    /** Switch the Limelight to IDLE_PIPELINE without reading it (teleop). Does nothing if missing. Never throws. */
+    public static void idle(HardwareMap hardwareMap) {
+        if (IDLE_PIPELINE < 0) {
+            return;
+        }
+        try {
+            Limelight3A limelight = hardwareMap.tryGet(Limelight3A.class, DEVICE_NAME);
+            if (limelight != null) {
+                limelight.pipelineSwitch(IDLE_PIPELINE);
+            }
+        } catch (RuntimeException | LinkageError e) {
+            // No Limelight answering: nothing to idle.
+        }
+    }
+
     /** The finder, or a no-camera finder saying why it could not open. Never throws. */
     public static BallFinder open(HardwareMap hardwareMap) {
         try {
@@ -359,6 +441,10 @@ public final class LimelightBallFinder implements BallFinder {
     private final class LimelightLook implements Look {
         private final Pose robotPose;
         private final List<List<double[]>> boxes = new ArrayList<>();
+        /** Nectar boxes, one list per frame read (as boxes: the frame count sets the hits a nectar needs). */
+        private final List<List<double[]>> nectarBoxes = new ArrayList<>();
+        private List<FloorBall> nectar = Collections.emptyList();
+        private int nectarDetections;
         private final List<String> failures = new ArrayList<>();
         private final long began;
         private final long deadline;
@@ -421,9 +507,20 @@ public final class LimelightBallFinder implements BallFinder {
                 frames++;
                 List<double[]> frame = new ArrayList<>();
                 boxes.add(frame);
+                List<double[]> nectarFrame = new ArrayList<>();
+                nectarBoxes.add(nectarFrame);
                 if (f.valid) {
                     for (Detection d : f.detections) {
-                        if (!BALL_CLASS.equals(d.className) || d.confidence < MIN_CONFIDENCE) {
+                        if (d.confidence < MIN_CONFIDENCE) {
+                            continue;
+                        }
+                        if (isNectar(d.className)) {
+                            nectarFrame.addAll(split(d.tx, d.ty, d.confidence, d.widthDeg, d.heightDeg,
+                                    BallGeometry.NECTAR_RADIUS_IN));
+                            nectarDetections++;
+                            continue;
+                        }
+                        if (!BALL_CLASS.equals(d.className)) {
                             continue;
                         }
                         // A box two balls wide, tall or big is two balls (see split()), here too.
@@ -466,9 +563,30 @@ public final class LimelightBallFinder implements BallFinder {
             }
             lines.add(1, farthest < 0 ? "farthest ball: none" : String.format(Locale.US, "farthest ball: %.0f in",
                     farthest));
+            // Nectar: fused on its own (never with a pollen), placed with the nectar radius; listed after the pollen.
+            List<FloorBall> seenNectar = new ArrayList<>();
+            List<double[]> fusedNectar = fuseFrames(nectarBoxes);
+            for (double[] angle : fusedNectar) {
+                FloorBall n = BallGeometry.toField(angle[0], angle[1], robotPose, BallGeometry.NECTAR_RADIUS_IN);
+                if (n != null) {
+                    seenNectar.add(n);
+                }
+            }
+            if (nectarDetections > 0) {
+                lines.add(String.format(Locale.US, "nectar: %d boxes -> %d", nectarDetections, seenNectar.size()));
+                for (FloorBall n : seenNectar) {
+                    lines.add(String.format(Locale.US, "nectar (%.1f, %.1f)", n.x, n.y));
+                }
+            }
+            nectar = seenNectar;
             lastDetections = lines;
             result = balls;
             return result;
+        }
+
+        @Override
+        public List<FloorBall> nectar() {
+            return nectar;
         }
     }
 
@@ -486,6 +604,8 @@ public final class LimelightBallFinder implements BallFinder {
      */
     private final class LimelightWatch implements Watch {
         private final BallTracker tracker;
+        /** Nectar, tracked apart (fed every accepted frame, like tracker, so their frame counts agree). */
+        private final BallTracker nectarTracker;
         private final long began;
         private double lastStamp = Double.NaN;
         private int stale;
@@ -499,6 +619,7 @@ public final class LimelightBallFinder implements BallFinder {
         LimelightWatch(PoseHistory history) {
             began = clock.getAsLong();
             tracker = new BallTracker(history, began);
+            nectarTracker = new BallTracker(history, began, BallGeometry.NECTAR_RADIUS_IN);
         }
 
         @Override
@@ -529,9 +650,13 @@ public final class LimelightBallFinder implements BallFinder {
                     return;
                 }
                 List<double[]> boxes = new ArrayList<>();
+                List<double[]> nectarBoxes = new ArrayList<>();
                 if (f.valid) {
                     for (Detection d : f.detections) {
-                        if (BALL_CLASS.equals(d.className) && d.confidence >= MIN_CONFIDENCE) {
+                        if (isNectar(d.className) && d.confidence >= MIN_CONFIDENCE) {
+                            nectarBoxes.addAll(split(d.tx, d.ty, d.confidence, d.widthDeg, d.heightDeg,
+                                    BallGeometry.NECTAR_RADIUS_IN));
+                        } else if (BALL_CLASS.equals(d.className) && d.confidence >= MIN_CONFIDENCE) {
                             List<double[]> balls = split(d.tx, d.ty, d.confidence, d.widthDeg, d.heightDeg);
                             if (balls.size() > 1) {
                                 if (balls.get(0)[5] == WIDE) {
@@ -547,6 +672,7 @@ public final class LimelightBallFinder implements BallFinder {
                 if (tracker.addFrame(capture, boxes) == BallTracker.TOO_OLD) {
                     beforeLook++;
                 }
+                nectarTracker.addFrame(capture, nectarBoxes);
             } catch (RuntimeException | LinkageError e) {
                 failures++;
             }
@@ -555,6 +681,11 @@ public final class LimelightBallFinder implements BallFinder {
         @Override
         public List<FloorBall> balls() {
             return tracker.balls();
+        }
+
+        @Override
+        public List<FloorBall> nectar() {
+            return nectarTracker.balls();
         }
 
         @Override
@@ -579,6 +710,14 @@ public final class LimelightBallFinder implements BallFinder {
             for (double[] t : tracks) {
                 lines.add(String.format(Locale.US, "(%.1f, %.1f)  seen %d/%d  conf %.2f  %s", t[0], t[1], (int) t[2],
                         tracker.frames(), t[3], ratios(t)));
+            }
+            if (nectarTracker.boxes() > 0) {
+                List<double[]> nectar = nectarTracker.tracks();
+                lines.add(String.format(Locale.US, "nectar: %d boxes -> %d", nectarTracker.boxes(), nectar.size()));
+                for (double[] t : nectar) {
+                    lines.add(String.format(Locale.US, "nectar (%.1f, %.1f)  seen %d/%d  conf %.2f", t[0], t[1],
+                            (int) t[2], nectarTracker.frames(), t[3]));
+                }
             }
             return lines;
         }

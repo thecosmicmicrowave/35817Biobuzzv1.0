@@ -41,6 +41,11 @@ import java.util.Map;
  * backward, heading kept) before its turn in place and curve; checked like the rest (backupClear()), scored as its
  * length + BACKUP_COST_IN. The stage then plans from where the back-up ends, so its heading-line aims and turn are
  * from there.
+ * <p>
+ * Nectar (the plan() / rest() / whyNot() overloads taking a nectar list) is an obstacle only, never aimed at or taken:
+ * any pose of a chain (start-turn sweep, curve samples, run-past extension, back-ups) whose footprint comes within
+ * NECTAR_RADIUS_IN + NECTAR_MARGIN_IN of a nectar centre, on either half, makes the chain unsafe (as a wall would);
+ * where the robot stops or turns in place the footprint reaches GRAB_AHEAD_IN further forward (nectarClear()).
  */
 @Configurable
 public final class BallPicker {
@@ -80,6 +85,65 @@ public final class BallPicker {
     public static double GRAB_AHEAD_IN = 6;
 
     /**
+     * Nectar (red_nectar / blue_nectar) jams the intake: no pose of a plan may bring the footprint rectangle within
+     * BallGeometry.NECTAR_RADIUS_IN + this of a nectar centre, inches (any half). Where the robot stops or turns in
+     * place with the intake running, the footprint reaches GRAB_AHEAD_IN further forward (the rollers' reach). Curve
+     * samples are at most SAMPLE_IN apart, so between two the footprint moves well under this margin.
+     */
+    public static double NECTAR_MARGIN_IN = 2.0;
+
+    /**
+     * The robot at (x, y) facing `heading` (radians), its footprint reaching frontIn ahead of the centre (Field
+     * ROBOT_FRONT_IN, or + GRAB_AHEAD_IN where it stops or turns in place), keeps every nectar centre at least
+     * NECTAR_RADIUS_IN + NECTAR_MARGIN_IN from the footprint rectangle (circle against rectangle, not its bounding box).
+     */
+    public static boolean nectarClear(double x, double y, double heading, double frontIn, List<FloorBall> nectar) {
+        if (nectar.isEmpty()) {
+            return true;
+        }
+        double[] nx = new double[nectar.size()];
+        double[] ny = new double[nectar.size()];
+        for (int i = 0; i < nx.length; i++) {
+            nx[i] = nectar.get(i).x;
+            ny[i] = nectar.get(i).y;
+        }
+        return nectarClear(x, y, Math.cos(heading), Math.sin(heading), frontIn, nx, ny, nx.length);
+    }
+
+    /** nectarClear() on arrays (no allocation), the robot facing the unit vector (tx, ty). */
+    static boolean nectarClear(double x, double y, double tx, double ty, double frontIn, double[] nx, double[] ny,
+                               int n) {
+        double clear = nectarClearance();
+        double far = Math.hypot(Math.max(frontIn, Field.ROBOT_BACK_IN), Field.ROBOT_SIDE_IN) + clear;
+        for (int i = 0; i < n; i++) {
+            double dx = nx[i] - x;
+            double dy = ny[i] - y;
+            if (dx * dx + dy * dy > far * far) {
+                continue;
+            }
+            double forward = dx * tx + dy * ty;
+            double left = Math.abs(dy * tx - dx * ty);
+            double ex = forward > frontIn ? forward - frontIn
+                    : (forward < -Field.ROBOT_BACK_IN ? -Field.ROBOT_BACK_IN - forward : 0);
+            double ey = Math.max(0, left - Field.ROBOT_SIDE_IN);
+            if (ex * ex + ey * ey < clear * clear) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** How far a nectar centre must stay from the footprint: NECTAR_RADIUS_IN + NECTAR_MARGIN_IN, inches. */
+    private static double nectarClearance() {
+        return BallGeometry.NECTAR_RADIUS_IN + NECTAR_MARGIN_IN;
+    }
+
+    /** Where the robot stops or turns in place, the footprint reaches this far ahead (front bumper + grab zone). */
+    private static double grabFront() {
+        return Field.ROBOT_FRONT_IN + Math.max(0, GRAB_AHEAD_IN);
+    }
+
+    /**
      * The ball (bx, by) is in the grab zone of the robot at (x, y) facing the unit vector (tx, ty): more than
      * ROBOT_FRONT_IN and at most ROBOT_FRONT_IN + GRAB_AHEAD_IN ahead of the centre, within openingHalfWidth() of the
      * centre line (the same lateral rule as coverage()).
@@ -111,6 +175,8 @@ public final class BallPicker {
     public static final String WHY_OVER_MAX = "over max";
     /** whyNot(): it could be taken, but another plan took more balls or was cheaper. */
     public static final String WHY_NOT_BEST = "not in best plan";
+    /** whyNot(): it could be taken but for the nectar seen (every pass at it comes too close to one). */
+    public static final String WHY_NECTAR = "nectar";
 
     /** Most stages (curves) one pickup may take to reach maxBalls when one curve cannot take them all. */
     public static int MAX_STAGES = 3;
@@ -132,16 +198,22 @@ public final class BallPicker {
      * nothing is taken while backing: a ball anywhere in the footprint is a push. Blue only.
      */
     static boolean backupClear(Pose from, double in, List<FloorBall> floor) {
+        return backupClear(from, in, floor, Collections.<FloorBall>emptyList());
+    }
+
+    /** As above, and no point of the back-up comes within the nectar clearance of a nectar (nectarClear()). */
+    static boolean backupClear(Pose from, double in, List<FloorBall> floor, List<FloorBall> nectar) {
         double h = from.heading();
         double tx = Math.cos(h);
         double ty = Math.sin(h);
+        double[][] n = arrays(nectar);
         // FINE points per BallCurve.backupSamples() gap (those are a subset): the same push as the safety check, finer.
         int steps = FINE * Math.max(1, (int) Math.ceil(in / SAMPLE_IN));
         for (int s = 0; s <= steps; s++) {
             double back = in * s / steps;
             double x = from.x() - tx * back;
             double y = from.y() - ty * back;
-            if (!fits(x, y, h)) {
+            if (!fits(x, y, h) || !nectarClear(x, y, tx, ty, Field.ROBOT_FRONT_IN, n[0], n[1], n[0].length)) {
                 return false;
             }
             for (FloorBall b : floor) {
@@ -171,17 +243,17 @@ public final class BallPicker {
      * + in + BACKUP_COST_IN).
      */
     private static List<BallCurve> backedCurves(Pose from, double in, List<FloorBall> seen, List<FloorBall> floor,
-                                                int most, int k) {
+                                                List<FloorBall> nectar, int most, int k) {
         if (in <= TINY) {
-            return stageCurves(from, seen, most, k);
+            return stageCurves(from, seen, nectar, most, k);
         }
         List<BallCurve> out = new ArrayList<>();
-        if (!backupClear(from, in, floor)) {
+        if (!backupClear(from, in, floor, nectar)) {
             return out;
         }
         Pose backed = new Pose(from.x() - Math.cos(from.heading()) * in, from.y() - Math.sin(from.heading()) * in,
                 from.heading());
-        for (BallCurve c : stageCurves(backed, seen, most, k)) {
+        for (BallCurve c : stageCurves(backed, seen, nectar, most, k)) {
             out.add(c.withBackup(in, in + BACKUP_COST_IN));
         }
         return out;
@@ -192,13 +264,14 @@ public final class BallPicker {
      * if that takes fewer than the room (or nothing), each back-up option too. Best = most balls, then fewest
      * grab-zone takes, then the lowest score (back-up included). Null if nothing can be taken.
      */
-    private static BallCurve nextStage(Pose from, List<FloorBall> floor, int most, boolean backups) {
+    private static BallCurve nextStage(Pose from, List<FloorBall> floor, List<FloorBall> nectar, int most,
+                                       boolean backups) {
         BallCurve best = null;
         for (double in : backupOptions()) {
             if (in > TINY && (!backups || (best != null && best.covered().size() >= most))) {
                 break;
             }
-            List<BallCurve> c = backedCurves(from, in, floor, floor, most, 1);
+            List<BallCurve> c = backedCurves(from, in, floor, floor, nectar, most, 1);
             if (c.isEmpty() || c.get(0).covered().isEmpty()) {
                 continue;
             }
@@ -332,8 +405,8 @@ public final class BallPicker {
 
     /**
      * A turn in place at (x, y) from heading `from` to `to` (radians, the short way) keeps the footprint inside the
-     * walls with WALL_MARGIN_IN and off the hive frame at every one of TURN_SAMPLES + 1 headings (the same rule as the
-     * planner's start-turn sweep). Alliance-free: the walls and frame are symmetric.
+     * walls with WALL_MARGIN_IN and clear of the obstacles (hive rails, flowers) at every one of TURN_SAMPLES + 1
+     * headings (the same rule as the planner's start-turn sweep). Alliance-free: the walls and obstacles are symmetric.
      */
     public static boolean turnClear(double x, double y, double from, double to) {
         if (practice) {
@@ -346,6 +419,39 @@ public final class BallPicker {
             }
         }
         return true;
+    }
+
+    /**
+     * turnClear(), and (practice or not) the footprint keeps the nectar clearance (nectarClear(), front bumper only:
+     * the intake is not running) at every one of 3 x TURN_SAMPLES + 1 headings. For the scan sweep.
+     */
+    public static boolean turnClear(double x, double y, double from, double to, List<FloorBall> nectar) {
+        if (!turnClear(x, y, from, to)) {
+            return false;
+        }
+        if (nectar.isEmpty()) {
+            return true;
+        }
+        double[][] n = arrays(nectar);
+        double sweep = wrap(to - from);
+        int steps = 3 * TURN_SAMPLES;
+        for (int s = 0; s <= steps; s++) {
+            double h = from + sweep * s / steps;
+            if (!nectarClear(x, y, Math.cos(h), Math.sin(h), Field.ROBOT_FRONT_IN, n[0], n[1], n[0].length)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** {xs, ys} of these balls. */
+    private static double[][] arrays(List<FloorBall> balls) {
+        double[][] out = new double[2][balls.size()];
+        for (int i = 0; i < balls.size(); i++) {
+            out[0][i] = balls.get(i).x;
+            out[1][i] = balls.get(i).y;
+        }
+        return out;
     }
 
     /**
@@ -377,14 +483,31 @@ public final class BallPicker {
      */
     public static BallPlan plan(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls, boolean firstBackup,
                                 boolean laterBackups) {
-        if (alliance == Alliance.RED) {
-            return planBlue(Field.rotate180(robot), rotate(seen), maxBalls, firstBackup, laterBackups).rotate180();
-        }
-        return planBlue(robot, seen, maxBalls, firstBackup, laterBackups);
+        return plan(robot, seen, Collections.<FloorBall>emptyList(), alliance, maxBalls, firstBackup, laterBackups);
     }
 
-    private static BallPlan planBlue(Pose robot, List<FloorBall> seen, int maxBalls, boolean firstBackup,
-                                     boolean backups) {
+    /** The initial plan (firstBackup = false, laterBackups = true), staying clear of this nectar. */
+    public static BallPlan plan(Pose robot, List<FloorBall> seen, List<FloorBall> nectar, Alliance alliance,
+                                int maxBalls) {
+        return plan(robot, seen, nectar, alliance, maxBalls, false, true);
+    }
+
+    /**
+     * As above, also staying clear of this nectar (any half): never aimed at or taken, and no pose of the plan (back-
+     * ups, start turns, curve samples, stops) may come within the nectar clearance of one (nectarClear(), with the
+     * grab zone added where the robot stops or turns in place). A chain that would is unsafe, like one into a wall.
+     */
+    public static BallPlan plan(Pose robot, List<FloorBall> seen, List<FloorBall> nectar, Alliance alliance,
+                                int maxBalls, boolean firstBackup, boolean laterBackups) {
+        if (alliance == Alliance.RED) {
+            return planBlue(Field.rotate180(robot), rotate(seen), rotate(nectar), maxBalls, firstBackup, laterBackups)
+                    .rotate180();
+        }
+        return planBlue(robot, seen, nectar, maxBalls, firstBackup, laterBackups);
+    }
+
+    private static BallPlan planBlue(Pose robot, List<FloorBall> seen, List<FloorBall> nectar, int maxBalls,
+                                     boolean firstBackup, boolean backups) {
         int most = Math.min(maxBalls, MAX_BALLS);
         if (most <= 0) {
             return BallPlan.EMPTY;
@@ -398,29 +521,29 @@ public final class BallPicker {
         }
         int enough = Math.min(most, wanted);
         int k1 = Math.max(1, STAGE1_CANDIDATES);
-        List<BallCurve> firsts = stageCurves(robot, all, most, k1);
+        List<BallCurve> firsts = stageCurves(robot, all, nectar, most, k1);
         BallPlan best = firsts.isEmpty() ? BallPlan.EMPTY : BallPlan.of(firsts.get(0));
         if (!firsts.isEmpty() && (firsts.get(0).covered().size() >= enough || MAX_STAGES <= 1)) {
             return best;
         }
-        best = staged(firsts, best, all, most, enough, backups);
+        best = staged(firsts, best, all, nectar, most, enough, backups);
         // Back-ups before stage 1 (re-plans only) only when no plan without one takes enough: for more balls only,
         // and the extra stage-1 search (3x) runs only when it can help.
         if (firstBackup && best.covered().size() < enough) {
             List<BallCurve> backed = new ArrayList<>();
             for (double in : backupOptions()) {
                 if (in > TINY) {
-                    backed.addAll(backedCurves(robot, in, all, all, most, k1));
+                    backed.addAll(backedCurves(robot, in, all, all, nectar, most, k1));
                 }
             }
-            best = staged(backed, best, all, most, enough, backups);
+            best = staged(backed, best, all, nectar, most, enough, backups);
         }
         return best;
     }
 
     /** Each first stage followed by greedy next stages (nextStage) up to MAX_STAGES; the best of them and `best`. */
-    private static BallPlan staged(List<BallCurve> firsts, BallPlan best, List<FloorBall> all, int most, int enough,
-                                   boolean backups) {
+    private static BallPlan staged(List<BallCurve> firsts, BallPlan best, List<FloorBall> all,
+                                   List<FloorBall> nectar, int most, int enough, boolean backups) {
         for (BallCurve first : firsts) {
             List<BallCurve> stages = new ArrayList<>();
             stages.add(first);
@@ -428,7 +551,7 @@ public final class BallPicker {
             int taken = first.covered().size();
             while (stages.size() < MAX_STAGES && taken < enough) {
                 BallCurve last = stages.get(stages.size() - 1);
-                BallCurve next = nextStage(last.end(), left, most - taken, backups);
+                BallCurve next = nextStage(last.end(), left, nectar, most - taken, backups);
                 if (next == null) {
                     break;
                 }
@@ -494,10 +617,13 @@ public final class BallPicker {
         public final List<FloorBall> taken;
         /** Balls it pushes before taking them (under a bumper), or a ball on the other half it would take. */
         public final List<FloorBall> bumped;
+        /** Nectar it comes within the nectar clearance of (nectarClear()), in order. */
+        public final List<FloorBall> nectar;
 
-        Rest(List<FloorBall> taken, List<FloorBall> bumped) {
+        Rest(List<FloorBall> taken, List<FloorBall> bumped, List<FloorBall> nectar) {
             this.taken = Collections.unmodifiableList(taken);
             this.bumped = Collections.unmodifiableList(bumped);
+            this.nectar = Collections.unmodifiableList(nectar);
         }
     }
 
@@ -516,9 +642,22 @@ public final class BallPicker {
     /** As above; backupDone: stage `stage` has already done its back-up (later stages still walk theirs). */
     public static Rest rest(BallPlan plan, int stage, int fromSample, boolean backupDone, List<FloorBall> balls,
                             Alliance alliance) {
+        return rest(plan, stage, fromSample, backupDone, balls, Collections.<FloorBall>emptyList(), alliance);
+    }
+
+    /**
+     * As above, and the nectar the rest comes too close to (Rest.nectar): at the same poses, the footprint against
+     * the nectar clearance (nectarClear()), with the grab zone added where it turns in place and where it stops.
+     */
+    public static Rest rest(BallPlan plan, int stage, int fromSample, boolean backupDone, List<FloorBall> balls,
+                            List<FloorBall> nectar, Alliance alliance) {
         List<FloorBall> left = new ArrayList<>(balls);
         List<FloorBall> taken = new ArrayList<>();
         List<FloorBall> bumped = new ArrayList<>();
+        List<FloorBall> nectarLeft = new ArrayList<>(nectar);
+        List<FloorBall> touched = new ArrayList<>();
+        double front = Field.ROBOT_FRONT_IN;
+        double grabFront = grabFront();
         List<BallCurve> stages = plan.stages();
         for (int k = Math.max(0, stage); k < stages.size(); k++) {
             BallCurve c = stages.get(k);
@@ -528,6 +667,7 @@ public final class BallPicker {
                 for (Pose p : c.backupSamples()) {
                     double tx = Math.cos(p.heading());
                     double ty = Math.sin(p.heading());
+                    restNectar(p.x(), p.y(), p.heading(), front, nectarLeft, touched);
                     for (int i = 0; i < left.size(); i++) {
                         FloorBall b = left.get(i);
                         if (coverage(p.x(), p.y(), tx, ty, b.x, b.y) != CLEAR) {
@@ -544,17 +684,39 @@ public final class BallPicker {
                 int steps = 3 * TURN_SAMPLES;
                 for (int i = 0; i <= steps; i++) {
                     restPose(s.x(), s.y(), h0 + sweep * i / steps, true, alliance, left, taken, bumped);
+                    restNectar(s.x(), s.y(), h0 + sweep * i / steps, grabFront, nectarLeft, touched);
                 }
             }
             List<Pose> samples = c.samples();
             for (int i = from; i < samples.size(); i++) {
                 Pose p = samples.get(i);
                 restPose(p.x(), p.y(), p.heading(), false, alliance, left, taken, bumped);
+                restNectar(p.x(), p.y(), p.heading(), front, nectarLeft, touched);
             }
             Pose e = c.end();
             restPose(e.x(), e.y(), e.heading(), true, alliance, left, taken, bumped);
+            restNectar(e.x(), e.y(), e.heading(), grabFront, nectarLeft, touched);
         }
-        return new Rest(taken, bumped);
+        return new Rest(taken, bumped, touched);
+    }
+
+    /** Moves each nectar of `left` too close to the robot at (x, y, h) (footprint reaching frontIn) to `touched`. */
+    private static void restNectar(double x, double y, double h, double frontIn, List<FloorBall> left,
+                                   List<FloorBall> touched) {
+        if (left.isEmpty()) {
+            return;
+        }
+        double tx = Math.cos(h);
+        double ty = Math.sin(h);
+        double[] nx = new double[1];
+        double[] ny = new double[1];
+        for (int i = 0; i < left.size(); i++) {
+            nx[0] = left.get(i).x;
+            ny[0] = left.get(i).y;
+            if (!nectarClear(x, y, tx, ty, frontIn, nx, ny, 1)) {
+                touched.add(left.remove(i--));
+            }
+        }
     }
 
     private static void restPose(double x, double y, double h, boolean grab, Alliance alliance,
@@ -603,7 +765,8 @@ public final class BallPicker {
      * Blue: up to k single curves from robot over these balls taking at most `most`, the best for each set of balls
      * taken, most balls then cheapest first. k = 1 is routeBlue.
      */
-    private static List<BallCurve> stageCurves(Pose robot, List<FloorBall> seen, int most, int k) {
+    private static List<BallCurve> stageCurves(Pose robot, List<FloorBall> seen, List<FloorBall> nectar, int most,
+                                               int k) {
         List<BallCurve> out = new ArrayList<>();
         if (most <= 0) {
             return out;
@@ -612,7 +775,7 @@ public final class BallPicker {
         if (aims.isEmpty()) {
             return out;
         }
-        Planner planner = new Planner(robot, aims, tracked(robot, seen), most);
+        Planner planner = new Planner(robot, aims, tracked(robot, seen), nectar, most);
         planner.collect = k > 1;
         int[] best = planner.search();
         if (best == null) {
@@ -680,8 +843,18 @@ public final class BallPicker {
     /** whyNot() for a whole (possibly multi-stage) plan: covered = every ball it takes. */
     public static List<String> whyNot(Pose robot, List<FloorBall> seen, Alliance alliance, int maxBalls,
                                       List<FloorBall> covered) {
+        return whyNot(robot, seen, Collections.<FloorBall>emptyList(), alliance, maxBalls, covered);
+    }
+
+    /**
+     * whyNot() with this nectar seen: a ball whose best single pass does worse with the nectar than without it is
+     * WHY_NECTAR (the nectar took that option away). The passes without nectar are only tried for such balls.
+     */
+    public static List<String> whyNot(Pose robot, List<FloorBall> seen, List<FloorBall> nectar, Alliance alliance,
+                                      int maxBalls, List<FloorBall> covered) {
         if (alliance == Alliance.RED) {
-            return whyNot(Field.rotate180(robot), rotate(seen), Alliance.BLUE, maxBalls, rotate(covered));
+            return whyNot(Field.rotate180(robot), rotate(seen), rotate(nectar), Alliance.BLUE, maxBalls,
+                    rotate(covered));
         }
         List<FloorBall> tracked = tracked(robot, seen);
         List<FloorBall> aims = aims(robot, seen);
@@ -693,24 +866,36 @@ public final class BallPicker {
             } else if (!ballOnOurHalf(Alliance.BLUE, b.x)) {
                 out.add(WHY_OTHER_HALF);
             } else {
-                int best = Planner.UNSAFE;
-                for (FloorBall aim : aims) {
-                    if (Math.hypot(aim.x - b.x, aim.y - b.y) > openingHalfWidth() + MERGE_IN) {
-                        continue;
-                    }
-                    Planner p = new Planner(robot, Collections.singletonList(aim), tracked, most);
-                    p.evaluate(new int[] {1});
-                    // Only a pass that takes this ball (or would, but for the failure) says anything about it.
-                    if (p.lastFail == Planner.OK && !near(p.balls(p.lastCover), b, MERGE_IN)) {
-                        continue;
-                    }
-                    best = Math.min(best, p.lastFail);
+                int best = bestPass(robot, aims, tracked, nectar, most, b);
+                if (best != Planner.OK && !nectar.isEmpty()
+                        && bestPass(robot, aims, tracked, Collections.<FloorBall>emptyList(), most, b) < best) {
+                    out.add(WHY_NECTAR);
+                    continue;
                 }
                 out.add(best == Planner.OK ? WHY_NOT_BEST : best == Planner.OVER ? WHY_OVER_MAX
                         : best == Planner.BUMP ? WHY_BUMPED : WHY_UNREACHABLE);
             }
         }
         return out;
+    }
+
+    /** whyNot(): the best failure kind (Planner.OK first) of a single pass at an aim near ball b. */
+    private static int bestPass(Pose robot, List<FloorBall> aims, List<FloorBall> tracked, List<FloorBall> nectar,
+                                int most, FloorBall b) {
+        int best = Planner.UNSAFE;
+        for (FloorBall aim : aims) {
+            if (Math.hypot(aim.x - b.x, aim.y - b.y) > openingHalfWidth() + MERGE_IN) {
+                continue;
+            }
+            Planner p = new Planner(robot, Collections.singletonList(aim), tracked, nectar, most);
+            p.evaluate(new int[] {1});
+            // Only a pass that takes this ball (or would, but for the failure) says anything about it.
+            if (p.lastFail == Planner.OK && !near(p.balls(p.lastCover), b, MERGE_IN)) {
+                continue;
+            }
+            best = Math.min(best, p.lastFail);
+        }
+        return best;
     }
 
     private static boolean near(List<FloorBall> balls, FloorBall b, double within) {
@@ -981,7 +1166,10 @@ public final class BallPicker {
         return Math.atan2(Math.sin(a), Math.cos(a));
     }
 
-    /** Blue: the robot centre on our half, the footprint inside the walls (with margin) and off the hive frame. */
+    /**
+     * Blue: the robot centre on our half, the footprint inside the walls (with margin) and clear of the obstacles
+     * (Field.clearOfObstacles: the hive rails and the flowers, with their border; under the hive is open floor).
+     */
     private static boolean fits(double x, double y, double heading) {
         if (Double.isNaN(x) || Double.isNaN(y) || Double.isNaN(heading)) {
             return false;
@@ -993,19 +1181,24 @@ public final class BallPicker {
             return false;
         }
         // Fast path (most samples on open floor): every footprint corner is within REACH of the centre, so a centre
-        // that far from the walls and the frame fits at any heading. Otherwise check the corners.
+        // that far from the walls and from every obstacle's border fits at any heading. Otherwise check exactly.
         double lo = WALL_MARGIN_IN + REACH;
         double hi = Field.SIZE_IN - WALL_MARGIN_IN - REACH;
-        if (x >= lo && x <= hi && y >= lo && y <= hi
-                && (x - REACH > Field.FRAME_MAX_X || x + REACH < Field.FRAME_MIN_X
-                || y - REACH > Field.FRAME_MAX_Y || y + REACH < Field.FRAME_MIN_Y)) {
-            return true;
+        if (x >= lo && x <= hi && y >= lo && y <= hi) {
+            double clear = REACH + Field.OBSTACLE_BORDER_IN;
+            boolean far = true;
+            for (int i = 0; i < Field.OBSTACLES && far; i++) {
+                far = Field.distanceToObstacle(i, x, y) > clear;
+            }
+            if (far) {
+                return true;
+            }
         }
         return footprintFits(x, y, heading);
     }
 
     /**
-     * Field.insideWalls(x, y, heading, WALL_MARGIN_IN) && Field.clearOfFrame(x, y, heading, 0), without their
+     * Field.insideWalls(x, y, heading, WALL_MARGIN_IN) && Field.clearOfObstacles(x, y, heading), without the
      * double[8] per call (this runs thousands of times a plan on the hub). Same corner arithmetic, same comparisons;
      * BallPickerTest checks they agree.
      */
@@ -1014,10 +1207,6 @@ public final class BallPicker {
         double sin = Math.sin(heading);
         double lo = WALL_MARGIN_IN;
         double hi = Field.SIZE_IN - WALL_MARGIN_IN;
-        double minX = Double.MAX_VALUE;
-        double maxX = -Double.MAX_VALUE;
-        double minY = Double.MAX_VALUE;
-        double maxY = -Double.MAX_VALUE;
         for (int i = 0; i < 4; i++) {
             // Front-left, front-right, back-right, back-left, as Field.footprintCorners.
             double forward = i < 2 ? Field.ROBOT_FRONT_IN : -Field.ROBOT_BACK_IN;
@@ -1027,13 +1216,8 @@ public final class BallPicker {
             if (cx < lo || cx > hi || cy < lo || cy > hi) {
                 return false;
             }
-            minX = Math.min(minX, cx);
-            maxX = Math.max(maxX, cx);
-            minY = Math.min(minY, cy);
-            maxY = Math.max(maxY, cy);
         }
-        return maxX < Field.FRAME_MIN_X || minX > Field.FRAME_MAX_X
-                || maxY < Field.FRAME_MIN_Y || minY > Field.FRAME_MAX_Y;
+        return Field.clearOfObstacles(x, y, heading);
     }
 
     /**
@@ -1133,7 +1317,23 @@ public final class BallPicker {
             double ext;
         }
 
+        /** Nectar centres (obstacles: any pose too close to one is unsafe, see nectarClear()); nn of them. */
+        final double[] nx;
+        final double[] ny;
+        final int nn;
+        /** The footprint's front where the robot stops or turns in place (grab zone added). */
+        final double grabFront;
+
         Planner(Pose robot, List<FloorBall> aims, List<FloorBall> tracked, int maxBalls) {
+            this(robot, aims, tracked, Collections.<FloorBall>emptyList(), maxBalls);
+        }
+
+        Planner(Pose robot, List<FloorBall> aims, List<FloorBall> tracked, List<FloorBall> nectar, int maxBalls) {
+            double[][] na = arrays(nectar);
+            nx = na[0];
+            ny = na[1];
+            nn = nx.length;
+            grabFront = grabFront();
             m = aims.size();
             px = new double[m + 1];
             py = new double[m + 1];
@@ -1449,6 +1649,9 @@ public final class BallPicker {
                         double h = heading + sweep * s / steps;
                         if (s % 3 == 0 && !fits(px[0], py[0], h)) {
                             v = Double.POSITIVE_INFINITY;
+                        } else if (!clearOfNectar(px[0], py[0], Math.cos(h), Math.sin(h), grabFront)) {
+                            // Every step (as rest() walks it), with the grab zone: the intake runs while turning.
+                            v = Double.POSITIVE_INFINITY;
                         } else {
                             touch(px[0], py[0], Math.cos(h), Math.sin(h));
                             grab(px[0], py[0], Math.cos(h), Math.sin(h));
@@ -1564,6 +1767,11 @@ public final class BallPicker {
                 endExt[ek] = pieceExt;
             }
             return v;
+        }
+
+        /** No nectar too close to the robot at (x, y) facing (tx, ty), its footprint reaching frontIn ahead. */
+        private boolean clearOfNectar(double x, double y, double tx, double ty, double frontIn) {
+            return nn == 0 || nectarClear(x, y, tx, ty, frontIn, nx, ny, nn);
         }
 
         private void collectNear(double minX, double maxX, double minY, double maxY) {
@@ -1711,7 +1919,8 @@ public final class BallPicker {
                     return Double.POSITIVE_INFINITY;
                 }
                 double h = Math.atan2(d[1], d[0]);
-                if (!fits(p[0], p[1], h) || tooTight(c, u)) {
+                if (!fits(p[0], p[1], h) || tooTight(c, u)
+                        || !clearOfNectar(p[0], p[1], d[0] / speed, d[1] / speed, Field.ROBOT_FRONT_IN)) {
                     return Double.POSITIVE_INFINITY;
                 }
                 touch(p[0], p[1], d[0] / speed, d[1] / speed);
@@ -1801,7 +2010,8 @@ public final class BallPicker {
                 lastX = p[0];
                 lastY = p[1];
                 lastH = h;
-                if (firstBad < 0 && (cusp || speed < TINY || !fits(p[0], p[1], h) || tooTight(c, u))) {
+                if (firstBad < 0 && (cusp || speed < TINY || !fits(p[0], p[1], h) || tooTight(c, u)
+                        || !clearOfNectar(p[0], p[1], d[0] / speed, d[1] / speed, Field.ROBOT_FRONT_IN))) {
                     firstBad = s;
                 }
                 if (speed >= TINY) {
@@ -1824,7 +2034,8 @@ public final class BallPicker {
                 BallCurve.bezier(c, pieceCut, p);
                 BallCurve.derivative(c, pieceCut, d);
                 double sp = Math.hypot(d[0], d[1]);
-                if (sp < TINY) {
+                if (sp < TINY || !clearOfNectar(p[0], p[1], d[0] / sp, d[1] / sp, grabFront)) {
+                    // (The robot stops here with the intake on: no nectar in its grab zone either.)
                     return Double.POSITIVE_INFINITY;
                 }
                 // The stop point is one of BallCurve.samples() too: a push there counts.
@@ -1848,7 +2059,7 @@ public final class BallPicker {
                 ext = Math.min(Math.min(grid, endAt - length), MAX_EXTENSION_IN);
                 double x = c[6] + t[0] * ext;
                 double y = c[7] + t[1] * ext;
-                if (!fits(x, y, h)) {
+                if (!fits(x, y, h) || !clearOfNectar(x, y, t[0], t[1], Field.ROBOT_FRONT_IN)) {
                     return Double.POSITIVE_INFINITY;
                 }
                 s++;
@@ -1860,6 +2071,10 @@ public final class BallPicker {
                 }
                 record(s, length + ext, x, y, t[0], t[1], takenAt, takenIdx, hitIdx);
                 endAt = Math.max(endAt, endFor(takenAt, takenIdx, length + ext, target));
+            }
+            if (!clearOfNectar(c[6] + t[0] * ext, c[7] + t[1] * ext, t[0], t[1], grabFront)) {
+                // The robot stops here with the intake on: no nectar in its grab zone.
+                return Double.POSITIVE_INFINITY;
             }
             pieceCut = 1;
             pieceExt = ext;

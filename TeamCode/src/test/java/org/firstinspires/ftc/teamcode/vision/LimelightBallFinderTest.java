@@ -21,16 +21,22 @@ public class LimelightBallFinderTest {
     private int savedFrames;
     private double savedTimeout;
 
+    private double savedRange;
+
     @Before
     public void setUp() {
         savedFrames = LimelightBallFinder.FRAMES;
         savedTimeout = LimelightBallFinder.LOOK_TIMEOUT_MS;
         LimelightBallFinder.FRAMES = 5;
         LimelightBallFinder.LOOK_TIMEOUT_MS = 600;
+        savedRange = BallGeometry.MAX_RANGE_IN;
+        // These scenes were written with the camera seeing 72 in out.
+        BallGeometry.MAX_RANGE_IN = 72;
     }
 
     @After
     public void tearDown() {
+        BallGeometry.MAX_RANGE_IN = savedRange;
         LimelightBallFinder.FRAMES = savedFrames;
         LimelightBallFinder.LOOK_TIMEOUT_MS = savedTimeout;
     }
@@ -714,5 +720,162 @@ public class LimelightBallFinderTest {
         assertNotNull(balls);
         assertTrue(balls.isEmpty());
         assertEquals(0, s.reads);
+    }
+
+    // ---- Nectar (red_nectar, blue_nectar): kept apart from pollen, placed with its own 3.6 in size. ----
+
+    private static LimelightBallFinder.Detection nectar(String cls, double tx, double ty, double conf) {
+        return new LimelightBallFinder.Detection(cls, tx, ty, conf);
+    }
+
+    /** Five fresh frames: a pollen at (106, 60), a red nectar at (114, 52), a blue nectar at (100, 48). */
+    private static List<LimelightBallFinder.Frame> nectarScript() {
+        double[] p = BallGeometry.toAngles(new FloorBall(106, 60), POSE);
+        double[] r = BallGeometry.toAngles(new FloorBall(114, 52), POSE, BallGeometry.NECTAR_RADIUS_IN);
+        double[] b = BallGeometry.toAngles(new FloorBall(100, 48), POSE, BallGeometry.NECTAR_RADIUS_IN);
+        List<LimelightBallFinder.Frame> f = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            f.add(frame(10 + i, 5, 20, LimelightBallFinder.PIPELINE, ball(p[0], p[1], 0.8),
+                    nectar(LimelightBallFinder.RED_NECTAR_CLASS, r[0], r[1], 0.7),
+                    nectar(LimelightBallFinder.BLUE_NECTAR_CLASS, b[0], b[1], 0.6),
+                    nectar(LimelightBallFinder.BLUE_NECTAR_CLASS, -12, -9, 0.1)));
+        }
+        return f;
+    }
+
+    private static boolean has(List<FloorBall> balls, double x, double y, double within) {
+        for (FloorBall b : balls) {
+            if (Math.hypot(b.x - x, b.y - y) <= within) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Test
+    public void aLookKeepsNectarApartPlacedWithTheNectarSize() {
+        Script s = new Script(nectarScript());
+        LimelightBallFinder finder = new LimelightBallFinder(s, () -> s.clock[0]);
+        BallFinder.Look look = finder.startLook(POSE);
+        List<FloorBall> pollen = null;
+        while (pollen == null) {
+            pollen = look.poll();
+        }
+        assertEquals(1, pollen.size());
+        assertTrue(has(pollen, 106, 60, 1e-6));
+        List<FloorBall> nectar = look.nectar();
+        assertEquals("both colours, not the low-confidence box", 2, nectar.size());
+        assertTrue(nectar.toString(), has(nectar, 114, 52, 1e-6));
+        assertTrue(has(nectar, 100, 48, 1e-6));
+        // Placed as a pollen it would be inches off: the size matters.
+        double[] r = BallGeometry.toAngles(new FloorBall(114, 52), POSE, BallGeometry.NECTAR_RADIUS_IN);
+        FloorBall asPollen = BallGeometry.toField(r[0], r[1], POSE);
+        assertTrue(Math.hypot(asPollen.x - 114, asPollen.y - 52) > 0.5);
+        assertTrue(finder.lastDetections().toString(), finder.lastDetections().get(0)
+                .startsWith("5 frames, 5 boxes -> 1 balls"));
+    }
+
+    @Test
+    public void aWatchKeepsNectarApartPlacedWithTheNectarSize() {
+        Script s = new Script(nectarScript());
+        BallFinder.Watch watch = new LimelightBallFinder(s, () -> s.clock[0]).watch(still(POSE));
+        pollTimes(watch, 5);
+        assertEquals(1, watch.balls().size());
+        assertTrue(has(watch.balls(), 106, 60, 1e-6));
+        assertEquals(2, watch.nectar().size());
+        assertTrue(has(watch.nectar(), 114, 52, 1e-6));
+        assertTrue(has(watch.nectar(), 100, 48, 1e-6));
+        assertTrue(watch.lines().toString(), watch.lines().get(0).startsWith("5 frames, 5 boxes -> 1 balls"));
+        assertTrue(watch.lines().toString(), watch.lines().toString().contains("nectar"));
+    }
+
+    @Test
+    public void aPollenAndANectarAtTheSameSpotNeverMerge() {
+        double[] a = BallGeometry.toAngles(new FloorBall(110, 60), POSE);
+        List<LimelightBallFinder.Frame> f = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            f.add(frame(10 + i, 5, 20, LimelightBallFinder.PIPELINE, ball(a[0], a[1], 0.8),
+                    nectar(LimelightBallFinder.RED_NECTAR_CLASS, a[0] + 0.3, a[1], 0.8)));
+        }
+        Script w = new Script(f);
+        BallFinder.Watch watch = new LimelightBallFinder(w, () -> w.clock[0]).watch(still(POSE));
+        pollTimes(watch, 5);
+        assertEquals(1, watch.balls().size());
+        assertEquals(1, watch.nectar().size());
+        Script l = new Script(f);
+        BallFinder.Look look = new LimelightBallFinder(l, () -> l.clock[0]).startLook(POSE);
+        List<FloorBall> pollen = null;
+        while (pollen == null) {
+            pollen = look.poll();
+        }
+        assertEquals(1, pollen.size());
+        assertEquals(1, look.nectar().size());
+    }
+
+    @Test
+    public void aBoxOneNectarWideIsOneNectar() {
+        // A box exactly one nectar across: about 1.29 pollen widths both ways (area 1.65), which must not split.
+        double[] a = BallGeometry.toAngles(new FloorBall(110, 60), POSE, BallGeometry.NECTAR_RADIUS_IN);
+        double one = LimelightBallFinder.oneBallDeg(a[0], a[1], BallGeometry.NECTAR_RADIUS_IN);
+        assertEquals(1, LimelightBallFinder.split(a[0], a[1], 0.8, one * 1.1, one * 1.1,
+                BallGeometry.NECTAR_RADIUS_IN).size());
+        List<LimelightBallFinder.Frame> f = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            f.add(frame(10 + i, 5, 20, LimelightBallFinder.PIPELINE, new LimelightBallFinder.Detection(
+                    LimelightBallFinder.BLUE_NECTAR_CLASS, a[0], a[1], 0.8, one * 1.1, one * 1.1)));
+        }
+        Script s = new Script(f);
+        BallFinder.Watch watch = new LimelightBallFinder(s, () -> s.clock[0]).watch(still(POSE));
+        pollTimes(watch, 5);
+        assertEquals(1, watch.nectar().size());
+        assertTrue(watch.balls().isEmpty());
+    }
+
+    @Test
+    public void pollenPlacementIsUnchangedByTheRadiusParameter() {
+        FloorBall a = BallGeometry.toField(3, -10, POSE);
+        FloorBall b = BallGeometry.toField(3, -10, POSE, BallGeometry.BALL_RADIUS_IN);
+        assertEquals(a.x, b.x, 0);
+        assertEquals(a.y, b.y, 0);
+        double[] t = BallGeometry.toAngles(a, POSE);
+        double[] u = BallGeometry.toAngles(a, POSE, BallGeometry.BALL_RADIUS_IN);
+        assertEquals(t[0], u[0], 0);
+        assertEquals(t[1], u[1], 0);
+    }
+
+    @Test
+    public void aBallWithItsBottomHiddenIsPlacedFromTheTopOfItsBox() {
+        // (Off by default.) A ball 40 in ahead, lower half hidden: the box keeps its top edge, loses half its height.
+        Pose robot = new Pose(0, 0, 0);
+        FloorBall truth = new FloorBall(40, 3);
+        double[] angles = BallGeometry.toAngles(truth, robot);
+        double one = LimelightBallFinder.oneBallDeg(angles[0], angles[1]);
+        double height = one / 2;
+        double boxTy = angles[1] + one / 2 - height / 2;
+        FloorBall naive = BallGeometry.toField(angles[0], boxTy, robot);
+        assertTrue("the box centre alone reads far: " + naive.x, naive.x > truth.x + 4);
+        double saved = LimelightBallFinder.OCCLUDED_HEIGHT_FACTOR;
+        LimelightBallFinder.OCCLUDED_HEIGHT_FACTOR = 0.85;
+        List<double[]> balls;
+        try {
+            balls = LimelightBallFinder.split(angles[0], boxTy, 0.9, one, height);
+        } finally {
+            LimelightBallFinder.OCCLUDED_HEIGHT_FACTOR = saved;
+        }
+        assertEquals(1, balls.size());
+        FloorBall placed = BallGeometry.toField(balls.get(0)[0], balls.get(0)[1], robot);
+        assertEquals(truth.x, placed.x, 0.5);
+        assertEquals(truth.y, placed.y, 0.5);
+    }
+
+    @Test
+    public void aWholeBallBoxIsNotMoved() {
+        Pose robot = new Pose(0, 0, 0);
+        double[] angles = BallGeometry.toAngles(new FloorBall(30, -2), robot);
+        double one = LimelightBallFinder.oneBallDeg(angles[0], angles[1]);
+        assertEquals(angles[1], LimelightBallFinder.unoccludedTy(angles[0], angles[1], one,
+                BallGeometry.BALL_RADIUS_IN), 1e-12);
+        assertEquals(angles[1], LimelightBallFinder.unoccludedTy(angles[0], angles[1], Double.NaN,
+                BallGeometry.BALL_RADIUS_IN), 1e-12);
     }
 }

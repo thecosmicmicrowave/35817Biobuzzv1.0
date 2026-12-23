@@ -43,7 +43,7 @@ import java.util.function.Supplier;
 /**
  * The real 2 Tip auto (BlueAuto2Tip / RedAuto2Tip: MainAuto2Tip, MainAuto, Robot, Pedro, Ivy, NextFTC) in SimLoop,
  * checked on the plant's true pose. Each alliance runs made B (the scripted hive reads A up once check-b starts) and
- * missed B (B up throughout: the check times out), each scenario twice; each run must get from INIT to STOP without an exception
+ * missed B (B up throughout: nothing reads A up while driving to flower 2), each scenario twice; each run must get from INIT to STOP without an exception
  * (an OpModeException fails the test), mark every routine step in order (StepMarks) and reach routine-end before 30 s
  * of active time, keep every footprint corner inside the walls (0.5 in tolerance) and off the hive frame on every tick,
  * and end within 2 in and 2 deg of the route's park pose. A report (step times, volleys and the cell each aims at, the
@@ -65,13 +65,14 @@ public class AutoSimTest {
     /** MainAuto2Tip's steps in routine order up to the branch: the ids its StepMarks send. */
     static final List<String> COMMON_STEP_IDS = Arrays.asList(
             "preload-volley", "intakegarden", "garden-intake", "hivebshoot", "gardenvolley", "flower-deploy",
-            "flowerintake", "hivebcheck", "check-b", "flower2prep", "flowertake", "flower2-intake", "flower-stow");
+            "flowerintake", "flower1backout", "flower1-volley", "check-b", "flower2prep", "flowertake",
+            "check-a");
     /** The made-B branch (the check read A up), then the missed-B branch. */
     static final List<String> MADE_STEP_IDS = Arrays.asList("made-b", "hiveashoot", "hiveavolley", "parkmade");
     static final List<String> MISSED_STEP_IDS = Arrays.asList("missed-b", "hivebreshoot", "hivebrevolley",
             "parkmissed");
     /** The steps that shoot (flowerintake shoots the whole drive); a run reports the ones it ran. */
-    static final List<String> VOLLEY_IDS = Arrays.asList("preload-volley", "gardenvolley", "flowerintake",
+    static final List<String> VOLLEY_IDS = Arrays.asList("preload-volley", "gardenvolley", "flower1-volley",
             "hiveavolley", "hivebrevolley");
     static final String CHECK_STEP = "check-b";
 
@@ -412,8 +413,13 @@ public class AutoSimTest {
                 minY = Math.min(minY, cy);
                 maxY = Math.max(maxY, cy);
             }
-            double frame = Math.max(Math.max(Field.FRAME_MIN_X - maxX, minX - Field.FRAME_MAX_X),
-                    Math.max(Field.FRAME_MIN_Y - maxY, minY - Field.FRAME_MAX_Y));
+            // The hive rails (the only parts of the hive on the floor), bounding box against each.
+            double frame = Double.MAX_VALUE;
+            for (int i = 0; i < Field.RAILS; i++) {
+                frame = Math.min(frame, Math.max(
+                        Math.max(Field.obstacle(i, 0) - maxX, minX - Field.obstacle(i, 1)),
+                        Math.max(Field.obstacle(i, 2) - maxY, minY - Field.obstacle(i, 3))));
+            }
             if (!Field.insideWalls(px, py, ph, -WALL_TOLERANCE_IN)) {
                 ticksPastWall++;
                 Integer seen = ticksPastWallByStep.get(step);
@@ -508,7 +514,7 @@ public class AutoSimTest {
             System.out.println("  closest to a wall: " + closestToWall);
             System.out.println("  ticks more than " + WALL_TOLERANCE_IN + " in past a wall, by step: "
                     + ticksPastWallByStep);
-            System.out.println("  closest to the hive frame (bounding box): " + closestToFrame);
+            System.out.println("  closest to a hive rail (bounding box): " + closestToFrame);
             System.out.println("  last telemetry: " + result.telemetry().lastTransmission());
             if (rlog != null) {
                 System.out.println("  AdvantageScope log: " + rlog.toAbsolutePath()

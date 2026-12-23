@@ -11,9 +11,12 @@ import com.pedropathing.ivy.commands.Commands;
 import com.pedropathing.math.Pose;
 import com.pedropathing.math.Velocity;
 import com.pedropathing.paths.Path;
+import com.qualcomm.robotcore.util.RobotLog;
 
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.field.Field;
+import org.firstinspires.ftc.teamcode.field.Navigator;
 import org.firstinspires.ftc.teamcode.pedro.LimitedMecanum;
 import org.firstinspires.ftc.teamcode.util.MathUtil;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
@@ -44,8 +47,10 @@ public final class FloorCommands {
     public static double STOP_WAIT_MS = 400;
     /** Before planning, sweep in place this far each way, looking all the time, if the start heading showed too few. */
     public static boolean SCAN_ENABLED = true;
-    /** Scan sweep each way, degrees. */
-    public static double SCAN_DEG = 30;
+    /** Scan sweep to the left (counterclockwise), degrees. 2026-12-03: 25 (was 30 each way). */
+    public static double SCAN_LEFT_DEG = 25;
+    /** Scan sweep to the right (clockwise), degrees. 2026-12-03: 45 (was 30 each way). */
+    public static double SCAN_RIGHT_DEG = 45;
     /**
      * Balls from different blocking looks closer than this are the same ball (FloorScan.look); while re-planning, a
      * ball farther than this from every ball known at the last plan is a new ball.
@@ -100,16 +105,31 @@ public final class FloorCommands {
     private static int lastSafetyReplans = 0;
     private static String lastSafetyReason = "";
     private static List<String> lastWatchLines = Collections.emptyList();
+    private static List<FloorBall> lastNectar = Collections.emptyList();
+    private static String lastNectarNote = "";
 
     private FloorCommands() {
+    }
+
+    /** The nectar the last plan or re-plan kept clear of (for drawing). */
+    public static List<FloorBall> lastNectar() {
+        return lastNectar;
+    }
+
+    /**
+     * Telemetry: "" with no nectar seen, else how many and whether they kept balls out of the plan ("2 nectar seen:
+     * it keeps 1 ball(s) out of the plan").
+     */
+    public static String lastNectarNote() {
+        return lastNectarNote;
     }
 
     /**
      * Wait until the robot is nearly stopped, then look the whole time (FloorPickup): every camera frame is placed with
      * the robot pose at its capture time (a pose history recorded every loop) and fused in field inches. The first
      * look is the stationary one (LimelightBallFinder.FRAMES frames or LOOK_TIMEOUT_MS). If it shows fewer than
-     * maxBalls on our half (and SCAN_ENABLED), sweep in place without stopping, looking all the way: to SCAN_DEG left,
-     * then to SCAN_DEG right, at most SWEEP_MAX_DEG_S (a side whose turn is unsafe is skipped), then a plain turn back
+     * maxBalls on our half (and SCAN_ENABLED), sweep in place without stopping, looking all the way: to SCAN_LEFT_DEG left,
+     * then to SCAN_RIGHT_DEG right, at most SWEEP_MAX_DEG_S (a side whose turn is unsafe is skipped), then a plain turn back
      * to the start heading. The sweep stops as soon as maxBalls are seen (then turns straight back). Then plan from the
      * live position at the start heading with every ball seen and drive it (one curve, or a few stages), intake
      * running throughout, still looking: a ball seen only now (or a planned ball
@@ -141,6 +161,241 @@ public final class FloorCommands {
         });
     }
 
+    /**
+     * From the live pose (built when it starts) to target, around the hive rails and the flowers (Navigator: straight
+     * legs at one heading, under the hive allowed, our half only). Turns in place to the target heading first if that
+     * turn is clear, else drives at the current heading and turns at the end. With no route either way: the old
+     * straight line (driveFromHere).
+     */
+    public static Command driveAround(Robot robot, Pose target) {
+        return Commands.lazy(() -> {
+            Pose from = robot.pose();
+            Around a = around(from, target, robot.alliance());
+            if (a == null) {
+                return AutoCommands.drive(robot, Paths.line(from, target).linear(from, target));
+            }
+            Command before = a.before.isEmpty() ? Commands.instant(() -> { })
+                    : AutoCommands.drive(robot, legsPath(from.x(), from.y(), a.before, from.heading()));
+            Command after = a.after.isEmpty() ? Commands.instant(() -> { })
+                    : AutoCommands.drive(robot, legsPath(a.turn[0], a.turn[1], a.after, target.heading()));
+            return before.then(AutoCommands.turnTo(robot, new Pose(a.turn[0], a.turn[1], target.heading())))
+                    .then(after);
+        });
+    }
+
+    /** Grid step for the turn points driveAround tries when it cannot turn at either end, inches. */
+    public static double TURN_GRID_IN = 4;
+
+    /**
+     * driveAround's plan: legs at the heading it has (before) to a turn point, the turn there to target's heading,
+     * then legs at that heading (after) to the target. Either list may be empty.
+     */
+    static final class Around {
+        final List<double[]> before;
+        final double[] turn;
+        final List<double[]> after;
+
+        Around(List<double[]> before, double[] turn, List<double[]> after) {
+            this.before = before;
+            this.turn = turn;
+            this.after = after;
+        }
+    }
+
+    /**
+     * From from to target around the rails and flowers (Navigator), the robot turning once, in place, where the turn is
+     * clear: at the start if it can, else at the target, else at the grid point (TURN_GRID_IN) on our half giving the
+     * shortest drive. Null if there is none.
+     */
+    static Around around(Pose from, Pose target, Alliance alliance) {
+        double fh = from.heading();
+        double th = target.heading();
+        List<double[]> none = Collections.emptyList();
+        double[] start = {from.x(), from.y()};
+        if (BallPicker.turnClear(from.x(), from.y(), fh, th)) {
+            List<double[]> legs = Navigator.route(from.x(), from.y(), target.x(), target.y(), th, alliance);
+            if (legs != null) {
+                return new Around(new ArrayList<>(none), start, legs);
+            }
+        }
+        double[] end = {target.x(), target.y()};
+        if (BallPicker.turnClear(target.x(), target.y(), fh, th)) {
+            List<double[]> legs = Navigator.route(from.x(), from.y(), target.x(), target.y(), fh, alliance);
+            if (legs != null) {
+                return new Around(legs, end, new ArrayList<>(none));
+            }
+        }
+        // Turn points: a grid over our half, nearest the straight drive first; stop once even a straight drive
+        // through the point is longer than the best route found.
+        List<double[]> points = new ArrayList<>();
+        double step = Math.max(1, TURN_GRID_IN);
+        double s = Field.SIZE_IN;
+        for (double x = step; x < s; x += step) {
+            if (!BallPicker.ballOnOurHalf(alliance, x)) {
+                continue;
+            }
+            for (double y = step; y < s; y += step) {
+                double bound = Math.hypot(x - from.x(), y - from.y()) + Math.hypot(target.x() - x, target.y() - y);
+                points.add(new double[] {x, y, bound});
+            }
+        }
+        Collections.sort(points, (p, q) -> Double.compare(p[2], q[2]));
+        Around best = null;
+        double bestLength = Double.MAX_VALUE;
+        for (double[] p : points) {
+            if (p[2] >= bestLength) {
+                break;
+            }
+            if (!BallPicker.turnClear(p[0], p[1], fh, th)) {
+                continue;
+            }
+            List<double[]> before = Navigator.route(from.x(), from.y(), p[0], p[1], fh, alliance);
+            if (before == null) {
+                continue;
+            }
+            List<double[]> after = Navigator.route(p[0], p[1], target.x(), target.y(), th, alliance);
+            if (after == null) {
+                continue;
+            }
+            double length = Navigator.length(from.x(), from.y(), before) + Navigator.length(p[0], p[1], after);
+            if (length < bestLength) {
+                bestLength = length;
+                best = new Around(before, new double[] {p[0], p[1]}, after);
+            }
+        }
+        return best;
+    }
+
+    /** Straight legs from (x, y) through the waypoints, all at one heading, as one Pedro path. */
+    public static Path legsPath(double x, double y, List<double[]> waypoints, double heading) {
+        Path[] paths = new Path[waypoints.size()];
+        Pose prev = new Pose(x, y, heading);
+        for (int i = 0; i < paths.length; i++) {
+            Pose next = new Pose(waypoints.get(i)[0], waypoints.get(i)[1], heading);
+            paths[i] = Paths.line(prev, next).constant(next);
+            prev = next;
+        }
+        return Paths.path(paths);
+    }
+
+    /** Plan from a detour point when the plan from here takes fewer balls than wanted. Off = never detour. */
+    public static boolean DETOURS = true;
+    /** Detour points tried (the obstacle corners nearest the balls), each a full plan: keep it small on the hub. */
+    public static int DETOUR_CANDIDATES = 6;
+    /** Half-size of the box around each ball the detour drive keeps out of (the intake is off then), inches. */
+    public static double DETOUR_BALL_CLEAR_IN = 3.5;
+
+    /** One logcat line (tag FloorPickup) for a detour taken. */
+    static void logDetour(Pose start, Detour detour) {
+        StringBuilder sb = new StringBuilder(String.format(Locale.US, "detour from (%.1f, %.1f) facing %.0f:",
+                start.x(), start.y(), Math.toDegrees(detour.end.heading())));
+        for (double[] p : detour.legs) {
+            sb.append(String.format(Locale.US, " (%.1f, %.1f)", p[0], p[1]));
+        }
+        sb.append(String.format(Locale.US, ", then takes %d", detour.plan.covered().size()));
+        RobotLog.ii("FloorPickup", sb.toString());
+    }
+
+    /** A turn in place to end's heading, a drive at that heading to a detour point, then the plan from there. */
+    static final class Detour {
+        final List<double[]> legs;
+        final Pose end;
+        final BallPlan plan;
+
+        Detour(List<double[]> legs, Pose end, BallPlan plan) {
+            this.legs = legs;
+            this.end = end;
+            this.plan = plan;
+        }
+    }
+
+    /**
+     * If the plan from start takes fewer than the balls wanted (seen on our half, at most maxBalls): the best plan from
+     * one of the DETOUR_CANDIDATES obstacle corners nearest the balls, if it takes more balls; else null. Ties go to
+     * the shorter detour. The robot first turns in place (where that turn is clear) to the start heading or a field
+     * axis, then drives at that heading around the obstacles (and the balls) to the corner, so it can arrive already
+     * facing along a rail: under the hive there is no room to turn round.
+     */
+    static Detour detour(Pose start, List<FloorBall> seen, List<FloorBall> nectar, Alliance alliance, int maxBalls,
+                         BallPlan direct) {
+        if (!DETOURS || BallPicker.practice) {
+            return null;
+        }
+        List<FloorBall> ours = new ArrayList<>();
+        double cx = 0;
+        double cy = 0;
+        for (FloorBall b : seen) {
+            if (BallPicker.ballOnOurHalf(alliance, b.x)) {
+                ours.add(b);
+                cx += b.x;
+                cy += b.y;
+            }
+        }
+        int wanted = Math.min(maxBalls, ours.size());
+        int best = direct.covered().size();
+        if (ours.isEmpty() || best >= wanted) {
+            return null;
+        }
+        final double mx = cx / ours.size();
+        final double my = cy / ours.size();
+        List<double[]> boxes = new ArrayList<>();
+        double r = DETOUR_BALL_CLEAR_IN;
+        for (FloorBall b : seen) {
+            boxes.add(new double[] {b.x - r, b.x + r, b.y - r, b.y + r});
+        }
+        for (FloorBall b : nectar) {
+            boxes.add(new double[] {b.x - r, b.x + r, b.y - r, b.y + r});
+        }
+        // Candidates {x, y, heading}: the corners at each heading the robot can turn to here.
+        List<double[]> candidates = new ArrayList<>();
+        double[] headings = {start.heading(), 0, Math.PI / 2, Math.PI, 3 * Math.PI / 2};
+        for (int i = 0; i < headings.length; i++) {
+            double h = headings[i];
+            if (i > 0 && Math.abs(MathUtil.wrapRadians(h - start.heading())) < Math.toRadians(1)) {
+                continue;
+            }
+            if (i > 0 && !BallPicker.turnClear(start.x(), start.y(), start.heading(), h)) {
+                continue;
+            }
+            for (double[] c : Navigator.corners(h, alliance, start.x())) {
+                candidates.add(new double[] {c[0], c[1], h});
+            }
+        }
+        Collections.sort(candidates, (p, q) -> Double.compare(Math.hypot(p[0] - mx, p[1] - my),
+                Math.hypot(q[0] - mx, q[1] - my)));
+        Detour chosen = null;
+        double chosenLength = Double.MAX_VALUE;
+        int tried = 0;
+        for (double[] c : candidates) {
+            if (tried >= DETOUR_CANDIDATES) {
+                break;
+            }
+            List<double[]> legs = Navigator.route(start.x(), start.y(), c[0], c[1], c[2], alliance, boxes);
+            if (legs == null) {
+                continue;
+            }
+            tried++;
+            Pose end = new Pose(c[0], c[1], c[2]);
+            BallPlan plan;
+            try {
+                plan = BallPicker.plan(end, seen, nectar, alliance, maxBalls);
+            } catch (RuntimeException e) {
+                continue;
+            }
+            if (plan == null) {
+                continue;
+            }
+            int taken = plan.covered().size();
+            double length = Navigator.length(start.x(), start.y(), legs);
+            if (taken > best || (chosen != null && taken == best && length < chosenLength)) {
+                best = taken;
+                chosen = new Detour(legs, end, plan);
+                chosenLength = length;
+            }
+        }
+        return chosen;
+    }
+
     /** Done once stopped() (moving and turning), or after STOP_WAIT_MS, whichever comes first. */
     static Command waitStopped(Robot robot) {
         return Commands.waitUntil(() -> stopped(robot.velocity())).raceWith(Commands.waitMs(STOP_WAIT_MS));
@@ -166,10 +421,19 @@ public final class FloorCommands {
      * carries on. Records the telemetry (lastSeen, lastScanLooks, ...; lastReplans back to 0).
      */
     static BallPlan plan(Pose start, List<FloorBall> seen, int looks, Alliance alliance, int maxBalls) {
+        return plan(start, seen, Collections.<FloorBall>emptyList(), looks, alliance, maxBalls);
+    }
+
+    /**
+     * As above, staying clear of this nectar (BallPicker: obstacles only, never taken). Also records lastNectar and
+     * lastNectarNote (how many seen balls only the nectar keeps the plan from).
+     */
+    static BallPlan plan(Pose start, List<FloorBall> seen, List<FloorBall> nectar, int looks, Alliance alliance,
+                         int maxBalls) {
         BallPlan curve = BallPlan.EMPTY;
         long planStart = System.nanoTime();
         try {
-            BallPlan planned = BallPicker.plan(start, seen, alliance, maxBalls);
+            BallPlan planned = BallPicker.plan(start, seen, nectar, alliance, maxBalls);
             if (planned != null) {
                 curve = planned;
             }
@@ -181,10 +445,20 @@ public final class FloorCommands {
         double planMs = (System.nanoTime() - planStart) / 1e6;
         List<String> reasons = Collections.emptyList();
         try {
-            reasons = BallPicker.whyNot(start, seen, alliance, maxBalls, curve.covered());
+            reasons = BallPicker.whyNot(start, seen, nectar, alliance, maxBalls, curve.covered());
         } catch (RuntimeException e) {
             reasons = Collections.emptyList();
         }
+        int blocked = 0;
+        for (String r : reasons) {
+            if (BallPicker.WHY_NECTAR.equals(r)) {
+                blocked++;
+            }
+        }
+        lastNectar = nectar;
+        lastNectarNote = nectar.isEmpty() ? "" : String.format(Locale.US, "%d nectar seen%s", nectar.size(),
+                blocked > 0 ? String.format(Locale.US, ": it keeps %d ball(s) out of the plan", blocked)
+                        : ", plan keeps clear");
         lastSeen = seen;
         lastReasons = reasons;
         lastScanLooks = looks;
@@ -196,16 +470,43 @@ public final class FloorCommands {
         lastReplans = 0;
         lastSafetyReplans = 0;
         lastSafetyReason = "";
+        logPlan(start, seen, nectar, reasons, looks, curve);
         return curve;
+    }
+
+    /** One logcat line per plan (tag FloorPickup): what was seen, why each ball was left, what the plan takes. */
+    private static void logPlan(Pose start, List<FloorBall> seen, List<FloorBall> nectar, List<String> reasons,
+                                int looks, BallPlan curve) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append(String.format(Locale.US, "plan from (%.1f, %.1f, %.0f deg), %d look(s): %d seen, %d nectar, takes %d;",
+                    start.x(), start.y(), Math.toDegrees(start.heading()), looks, seen.size(), nectar.size(),
+                    curve.covered().size()));
+            for (int i = 0; i < seen.size(); i++) {
+                FloorBall b = seen.get(i);
+                String why = i < reasons.size() && reasons.get(i) != null && !reasons.get(i).isEmpty()
+                        ? reasons.get(i) : "-";
+                sb.append(String.format(Locale.US, " (%.1f, %.1f) %s;", b.x, b.y, why));
+            }
+            for (FloorBall n : nectar) {
+                sb.append(String.format(Locale.US, " nectar (%.1f, %.1f);", n.x, n.y));
+            }
+            RobotLog.ii("FloorPickup", sb.toString());
+        } catch (RuntimeException e) {
+            // Logging never stops the pickup.
+        }
     }
 
     /**
      * Records a plan switched to while driving: lastStages / lastRoute / lastPathPoints are the new plan's (what is
      * driven from now on), lastCovered every ball the pickup takes (taken before the switch, then the new plan's),
-     * lastSeen the balls seen now (no why-not reasons: not worked out while driving).
+     * lastSeen the balls seen now (no why-not reasons: not worked out while driving), lastNectar the nectar seen now.
      */
-    static void recordReplan(BallPlan plan, List<FloorBall> allCovered, List<FloorBall> seen, int replans,
-                             double planMs) {
+    static void recordReplan(BallPlan plan, List<FloorBall> allCovered, List<FloorBall> seen, List<FloorBall> nectar,
+                             int replans, double planMs) {
+        lastNectar = nectar;
+        lastNectarNote = nectar.isEmpty() ? "" : String.format(Locale.US, "%d nectar seen, re-plan keeps clear",
+                nectar.size());
         plan.samples();
         lastSeen = seen;
         lastReasons = Collections.emptyList();
@@ -219,7 +520,8 @@ public final class FloorCommands {
 
     /**
      * Records the safety side of a re-plan check (Fix 9): safety re-plans so far, and why the last one (or a hold)
-     * came: "extras" (the rest would take more than the room left), "bump", with " -> held" when the pickup stopped
+     * came: "nectar" (the rest would come too close to a nectar), "extras" (the rest would take more than the room
+     * left), "bump", with " -> held" when the pickup stopped
      * where it was because no valid plan was left.
      */
     static void recordSafety(int safetyReplans, String reason) {
@@ -235,6 +537,16 @@ public final class FloorCommands {
     /** Why the last safety re-plan or hold came ("extras", "bump", "... -> held"), or "" if none. */
     public static String lastSafetyReason() {
         return lastSafetyReason;
+    }
+
+    /**
+     * Records nectar seen while driving with no plan switch (a hold, or a nectar off the route): lastNectar for the
+     * drawing, and the note says how many were seen. The caller records only when it changed.
+     */
+    static void recordNectar(List<FloorBall> nectar) {
+        lastNectar = nectar;
+        lastNectarNote = nectar.isEmpty() ? "" : String.format(Locale.US, "%d nectar seen while driving",
+                nectar.size());
     }
 
     /** Records the pickup's camera telemetry lines (the watch's summary, skip counts and balls). */

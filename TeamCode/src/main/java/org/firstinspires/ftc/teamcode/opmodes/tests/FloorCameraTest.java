@@ -48,6 +48,8 @@ public class FloorCameraTest extends NextOpMode {
     private BallFinder.Look look;
     private Pose lookPose;
     private List<FloorBall> seen = new ArrayList<>();
+    /** The nectar the last look saw (drawn; the plan keeps clear of it). */
+    private List<FloorBall> nectar = new ArrayList<>();
     private BallPlan route = BallPlan.EMPTY;
 
     public FloorCameraTest(Robot robot) {
@@ -117,9 +119,14 @@ public class FloorCameraTest extends NextOpMode {
         if (got == null) {
             return;
         }
+        try {
+            nectar = look.nectar();
+        } catch (RuntimeException e) {
+            nectar = new ArrayList<>();
+        }
         look = null;
         seen = got;
-        route = BallPicker.plan(lookPose, seen, robot.alliance(), BallPicker.MAX_BALLS);
+        route = BallPicker.plan(lookPose, seen, nectar, robot.alliance(), BallPicker.MAX_BALLS);
         route.samples();
     }
 
@@ -149,7 +156,9 @@ public class FloorCameraTest extends NextOpMode {
                         : String.format(Locale.US, "%.2f deg", pitch)));
         tele.add("balls (merged)", seen.size());
         tele.add("route", "takes " + route.covered().size() + " with " + route.stageCount() + " path(s)");
+        tele.add("nectar", nectar.size());
         FloorPickupTest.drawPlan(seen, route.covered(), route.stages());
+        FloorPickupTest.drawNectar(nectar);
         tele.add("pose", String.format(Locale.US, "%.1f, %.1f", pose.x(), pose.y()));
         tele.line("Tape a ball at a known spot and compare its field position.");
         FieldDrawing.robot(pose);

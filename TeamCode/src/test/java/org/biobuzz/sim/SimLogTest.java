@@ -60,7 +60,7 @@ public class SimLogTest {
     public void recordPutsEveryKeyInTheRunLog() throws IOException {
         final BiobuzzSim sim = new BiobuzzSim();
         sim.placeAt(110.30, 133.21, Math.PI / 2);
-        sim.hardwareMap.get(DcMotorEx.class, Flywheel.MOTOR_1).setPower(1);
+        sim.hardwareMap.get(DcMotorEx.class, Flywheel.MOTOR_1).setPower(Flywheel.MOTOR_1_REVERSED ? -1 : 1);
         final int[] tick = {0};
         Path rlog = Paths.get("build", "sim", "simlog-test.rlog");
         ScenarioRunner.run("SimLogTest", BiobuzzSim.ROBOT_CONFIG, new FakeTimer(), 3, 0.02, rlog, dt -> {

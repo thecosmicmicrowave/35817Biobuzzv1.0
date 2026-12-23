@@ -28,7 +28,7 @@ public final class OdometryDebugLog {
     private static final String HEADER =
             "timestamp_ms,dt_ms,phase,status,loc_valid,enc_valid,total_reads,bad_loc,bad_enc,consec_bad,max_consec,"
             + "x_in,y_in,heading_deg,vx_in_s,vy_in_s,omega_deg_s,"
-            + "x_pod_ticks,y_pod_ticks,flywheel_ticks,flywheel_rpm,target_rpm,battery_volts,note";
+            + "x_pod_ticks,y_pod_ticks,flywheel_power,flywheel_rpm,target_rpm,battery_volts,feed_power,note";
 
     private final File latestFile;
     private final File runFile;
@@ -104,7 +104,6 @@ public final class OdometryDebugLog {
         int maxConsec = 0;
         int xTicks = 0;
         int yTicks = 0;
-        int flywheelTicks = 0;
 
         if (localizer != null) {
             status = localizer.lastStatus();
@@ -124,7 +123,6 @@ public final class OdometryDebugLog {
                 if (encData.positions != null && encData.positions.length >= 3) {
                     yTicks = encData.positions[0];
                     xTicks = encData.positions[1];
-                    flywheelTicks = encData.positions[2];
                 }
             }
         }
@@ -147,17 +145,19 @@ public final class OdometryDebugLog {
         }
 
         double flywheelRpm = robot.flywheel != null ? robot.flywheel.rpm() : 0;
+        double flywheelPower = robot.flywheel != null ? Math.abs(robot.flywheel.power()) : 0;
         double targetRpm = robot.flywheel != null ? robot.flywheel.targetRpm() : 0;
+        double feedPower = robot.intake != null ? robot.intake.stage2Power() : 0;
         double batteryVolts = robot.battery != null ? robot.battery.volts() : 0;
 
         String line = String.format(Locale.US,
-                "%.1f,%.2f,%s,%s,%d,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%.2f,%.1f,%d,%d,%d,%.1f,%.1f,%.2f,%s",
+                "%.1f,%.2f,%s,%s,%d,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.1f,%.2f,%.2f,%.1f,%d,%d,%.3f,%.1f,%.1f,%.2f,%.2f,%s",
                 elapsedMs, dtMs, phase, status != null ? status.name() : "NULL",
                 locValid ? 1 : 0, encValid ? 1 : 0,
                 totalReads, badLoc, badEnc, consecBad, maxConsec,
                 x, y, headingDeg, vx, vy, omegaDeg,
-                xTicks, yTicks, flywheelTicks,
-                flywheelRpm, targetRpm, batteryVolts,
+                xTicks, yTicks, flywheelPower,
+                flywheelRpm, targetRpm, batteryVolts, feedPower,
                 note != null ? note : ""
         );
 

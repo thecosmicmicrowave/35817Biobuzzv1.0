@@ -8,6 +8,7 @@ import com.pedropathing.math.Pose;
 
 import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.field.Field;
+import org.firstinspires.ftc.teamcode.field.FieldObstacles;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.FakeBallFinder;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
@@ -22,29 +23,36 @@ public class FloorScanTest {
     private static final double EPS = 1e-6;
     private double savedDeg;
     private double savedMerge;
+    private double savedRightDeg;
     private double[] savedFrame;
+    private double[] savedObstacles;
 
     @Before
     public void setUp() {
-        savedDeg = FloorCommands.SCAN_DEG;
+        savedDeg = FloorCommands.SCAN_LEFT_DEG;
+        savedRightDeg = FloorCommands.SCAN_RIGHT_DEG;
         savedMerge = FloorCommands.SCAN_MERGE_IN;
-        FloorCommands.SCAN_DEG = 20;
+        FloorCommands.SCAN_LEFT_DEG = 20;
+        FloorCommands.SCAN_RIGHT_DEG = 20;
         FloorCommands.SCAN_MERGE_IN = 4;
         savedFrame = new double[] {Field.FRAME_MIN_X, Field.FRAME_MAX_X, Field.FRAME_MIN_Y, Field.FRAME_MAX_Y};
         Field.FRAME_MIN_X = 52.5 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MAX_X = 91.5 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MIN_Y = 47.3 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MAX_Y = 96.7 - (144 - Field.SIZE_IN) / 2;
+        savedObstacles = FieldObstacles.openFloor(); // open floor; obstacle tests put the real ones back
     }
 
     @After
     public void tearDown() {
-        FloorCommands.SCAN_DEG = savedDeg;
+        FloorCommands.SCAN_LEFT_DEG = savedDeg;
+        FloorCommands.SCAN_RIGHT_DEG = savedRightDeg;
         FloorCommands.SCAN_MERGE_IN = savedMerge;
         Field.FRAME_MIN_X = savedFrame[0];
         Field.FRAME_MAX_X = savedFrame[1];
         Field.FRAME_MIN_Y = savedFrame[2];
         Field.FRAME_MAX_Y = savedFrame[3];
+        FieldObstacles.restore(savedObstacles);
     }
 
     private static Pose at(double x, double y, double deg) {

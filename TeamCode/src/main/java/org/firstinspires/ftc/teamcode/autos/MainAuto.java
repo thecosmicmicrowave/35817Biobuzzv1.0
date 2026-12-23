@@ -5,6 +5,7 @@ import com.pedropathing.math.Pose;
 
 import org.firstinspires.ftc.teamcode.Robot;
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.shooter.ShotTable;
 import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.MathUtil;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
@@ -29,10 +30,14 @@ public abstract class MainAuto extends NextOpMode {
         tele = new RobotTelemetry(telemetry);
 
         robot.bindHardware(hardwareMap);
+        // Autos shoot from the tuned lines; teleop's RPM regression must not carry over.
+        ShotTable.RPM_FIT_DEGREE = 0;
+        ShotTable.HOOD_FIT_DEGREE = 0;
         robot.beginAuto(hardwareMap, alliance, startPose);
         robot.resetInInit();
         robot.flywheel.arm();
-        robot.useHive(HiveCamera.open(hardwareMap, alliance));
+        robot.useHive(HiveCamera.open(hardwareMap, alliance, robot::pose, robot.turret::estimatedDeg, robot::cell,
+                robot.turret::settled));
         robot.useBalls(LimelightBallFinder.open(hardwareMap));
         BallPicker.practice = false; // a Floor Pickup Test left running practice mode never carries into an auto
     }
@@ -80,13 +85,16 @@ public abstract class MainAuto extends NextOpMode {
                 pose.x(), pose.y(), MathUtil.wrapDegrees(Math.toDegrees(pose.heading()))));
         org.firstinspires.ftc.teamcode.pedro.SharedOctoQuadLocalizer localizer = robot.localizer();
         if (localizer != null) {
-            tele.add("odo status", String.format(java.util.Locale.US, "%s | crc:%s | bad:%d",
+            tele.add("odo status", String.format(java.util.Locale.US, "%s | crc:%s | bad:%d | lost:%s | restarts:%d",
                     localizer.lastStatus(),
                     localizer.localizerData().isDataValid() ? "OK" : "ERR",
-                    localizer.badLocalizerReads()));
+                    localizer.badLocalizerReads(),
+                    localizer.lost() ? "YES" : "no",
+                    localizer.recoveries()));
         }
         tele.detail("ready to shoot", robot.readyToShoot());
         tele.detail("flywheel", String.format("%.0f / %.0f RPM", robot.flywheel.rpm(), robot.flywheel.targetRpm()));
+        FieldDrawing.obstacles();
         FieldDrawing.robot(pose);
         tele.endFrame();
     }

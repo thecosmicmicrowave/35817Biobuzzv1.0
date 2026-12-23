@@ -18,10 +18,12 @@ public class Hood implements Mechanism {
     public static final String SERVO = "hood";
     private static final double CACHE_TOLERANCE = 0.001;
 
-    public static double MIN_POSITION = 0.0254;
-    public static double MAX_POSITION = 0.45;
-    /** Inside the range; below MIN the hood slams its hard stop. */
-    public static double STOW_POSITION = 0.0254;
+    /** Servo position with the hood stowed (fully down). May be larger than MAX_POSITION. */
+    public static double MIN_POSITION = 0.9081;
+    /** Servo position with the hood fully deployed. */
+    public static double MAX_POSITION = 0.1278;
+    /** Inside the travel; past MIN the hood slams its hard stop. */
+    public static double STOW_POSITION = 0.8998;
     public static double TRIM_STEP = 0.01;
     /** Hood servo speed for the settle estimate, position per second. */
     public static double SLEW_POS_PER_SEC = 1.5;
@@ -55,7 +57,7 @@ public class Hood implements Mechanism {
     public void reset() {
         mode = Mode.TRACK;
         trim = 0;
-        command(MathUtil.clamp(STOW_POSITION, MIN_POSITION, MAX_POSITION));
+        command(clampToTravel(STOW_POSITION));
         estimate.reset(commanded);
     }
 
@@ -63,10 +65,10 @@ public class Hood implements Mechanism {
     public void periodic() {
         switch (mode) {
             case TRACK:
-                command(MathUtil.clamp(trackingPosition + trim, MIN_POSITION, MAX_POSITION));
+                command(clampToTravel(trackingPosition + trim));
                 break;
             case HOLD:
-                command(MathUtil.clamp(holdPosition, MIN_POSITION, MAX_POSITION));
+                command(clampToTravel(holdPosition));
                 break;
             case RAW:
                 command(MathUtil.clamp(rawPosition.getAsDouble(), 0, 1));
@@ -116,6 +118,11 @@ public class Hood implements Mechanism {
     }
 
     /** The stow position: inside the range, clear of the hard stop. */
+    /** Position limited to the travel between MIN_POSITION and MAX_POSITION, whichever of them is larger. */
+    public static double clampToTravel(double position) {
+        return MathUtil.clamp(position, Math.min(MIN_POSITION, MAX_POSITION), Math.max(MIN_POSITION, MAX_POSITION));
+    }
+
     public static double stowPosition() {
         return STOW_POSITION;
     }

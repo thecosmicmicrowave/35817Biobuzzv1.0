@@ -22,4 +22,7 @@ public final class ShotSolution {
 
     /** Predicted robot speed when the ball leaves, in/s. 0 when standing still or stopping first. */
     public double releaseSpeed;
+
+    /** The robot is slowing down hard enough that the speed filters follow fast (ShotSolver.BRAKE_DETECT_IN_S). */
+    public boolean braking;
 }

@@ -9,6 +9,8 @@ import java.util.function.Supplier;
 /** Test and sim stand-in for the Limelight: returns the balls the test placed. */
 public class FakeBallFinder implements BallFinder {
     public final List<FloorBall> balls = new ArrayList<>();
+    /** Nectar on the floor: watch() reports it as nectar() (tracked apart, placed with the nectar radius). */
+    public final List<FloorBall> nectar = new ArrayList<>();
     public int looks = 0;
     public int closes = 0;
     public Pose lastPose = null;
@@ -128,6 +130,7 @@ public class FakeBallFinder implements BallFinder {
         final long began = System.nanoTime();
         final PoseHistory truth = new PoseHistory();
         final BallTracker tracker = new BallTracker(history, began);
+        final BallTracker nectarTracker = new BallTracker(history, began, BallGeometry.NECTAR_RADIUS_IN);
         final long[] lastCapture = {Long.MIN_VALUE};
         return new Watch() {
             @Override
@@ -157,8 +160,19 @@ public class FakeBallFinder implements BallFinder {
                 List<FloorBall> shown = visible(then);
                 if (!cameraView) {
                     tracker.addPlaced(capture, shown);
+                    nectarTracker.addPlaced(capture, nectar);
                     return;
                 }
+                List<double[]> nectarBoxes = new ArrayList<>();
+                for (FloorBall n : nectar) {
+                    if (inView(then, n)) {
+                        double[] a = BallGeometry.toAngles(n, then, BallGeometry.NECTAR_RADIUS_IN);
+                        if (a != null) {
+                            nectarBoxes.add(new double[] {a[0], a[1], 0.9});
+                        }
+                    }
+                }
+                nectarTracker.addFrame(captureIsPoll ? now : capture, nectarBoxes);
                 List<double[]> boxes = new ArrayList<>();
                 for (FloorBall ball : shown) {
                     if (inView(then, ball)) {
@@ -174,6 +188,11 @@ public class FakeBallFinder implements BallFinder {
             @Override
             public List<FloorBall> balls() {
                 return tracker.balls();
+            }
+
+            @Override
+            public List<FloorBall> nectar() {
+                return nectarTracker.balls();
             }
 
             @Override

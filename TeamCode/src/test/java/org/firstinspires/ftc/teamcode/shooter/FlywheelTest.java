@@ -21,6 +21,7 @@ public class FlywheelTest {
     private boolean savedUseMotor2;
     private double savedKi;
     private double savedIMax;
+    private double savedIZone;
     private double savedBangBang;
     private double savedTolerance;
     private double savedDebounce;
@@ -30,6 +31,8 @@ public class FlywheelTest {
         savedUseMotor2 = Flywheel.USE_MOTOR_2;
         savedKi = Flywheel.KI_VOLTS;
         savedIMax = Flywheel.I_MAX_VOLTS;
+        savedIZone = Flywheel.I_ZONE_RPM;
+        Flywheel.I_ZONE_RPM = 0;
         savedBangBang = Flywheel.BANG_BANG_RPM;
         savedTolerance = Flywheel.RPM_TOLERANCE;
         savedDebounce = Flywheel.AT_SPEED_DEBOUNCE_S;
@@ -40,6 +43,7 @@ public class FlywheelTest {
         Flywheel.RPM_TOLERANCE = 60;
         Flywheel.AT_SPEED_DEBOUNCE_S = 0.1;
         flywheel = new Flywheel(new Battery());
+        flywheel.encoderRpm = () -> 0;
         target = 50;
         flywheel.fixed(() -> target);
     }
@@ -49,6 +53,7 @@ public class FlywheelTest {
         Flywheel.USE_MOTOR_2 = savedUseMotor2;
         Flywheel.KI_VOLTS = savedKi;
         Flywheel.I_MAX_VOLTS = savedIMax;
+        Flywheel.I_ZONE_RPM = savedIZone;
         Flywheel.BANG_BANG_RPM = savedBangBang;
         Flywheel.RPM_TOLERANCE = savedTolerance;
         Flywheel.AT_SPEED_DEBOUNCE_S = savedDebounce;

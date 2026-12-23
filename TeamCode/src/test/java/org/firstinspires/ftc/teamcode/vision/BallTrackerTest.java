@@ -20,6 +20,8 @@ public class BallTrackerTest {
     private int savedSeen;
     private double savedHistory;
 
+    private double savedRange;
+
     @Before
     public void setUp() {
         saved = new double[] {BallTracker.MATCH_IN, BallTracker.MAX_LOOK_TURN_DEG_S, BallTracker.MAX_LOOK_SPEED_IN_S};
@@ -27,6 +29,9 @@ public class BallTrackerTest {
         savedHistory = PoseHistory.HISTORY_MS;
         // These scripted histories span up to 3 s.
         PoseHistory.HISTORY_MS = 5000;
+        savedRange = BallGeometry.MAX_RANGE_IN;
+        // These scenes were written with the camera seeing 72 in out.
+        BallGeometry.MAX_RANGE_IN = 72;
         BallTracker.MATCH_IN = 2.5;
         BallTracker.MIN_SEEN_FRAMES = 2;
         BallTracker.MAX_LOOK_TURN_DEG_S = 90;
@@ -35,6 +40,7 @@ public class BallTrackerTest {
 
     @After
     public void tearDown() {
+        BallGeometry.MAX_RANGE_IN = savedRange;
         BallTracker.MATCH_IN = saved[0];
         BallTracker.MAX_LOOK_TURN_DEG_S = saved[1];
         BallTracker.MAX_LOOK_SPEED_IN_S = saved[2];

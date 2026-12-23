@@ -31,8 +31,8 @@ public class FlywheelModelTest {
     @Test
     public void fullPowerHoldsMoreThanTheShotTableAsks() {
         double fastest = 0;
-        for (int i = 0; i < ShotTable.RPM.size(); i++) {
-            fastest = Math.max(fastest, ShotTable.RPM.valueAt(i));
+        for (int i = 0; i < ShotTable.rpmTable().size(); i++) {
+            fastest = Math.max(fastest, ShotTable.rpmTable().valueAt(i));
         }
         assertTrue("full power holds " + FlywheelModel.steadyRpm(1.0, VOLTS) + " RPM, the table asks for "
                 + fastest, FlywheelModel.steadyRpm(1.0, VOLTS) > fastest);

@@ -34,18 +34,34 @@ public class Turret implements Mechanism {
     public static final double CENTER_DEG = 180.0;
     /** Servo position with the turret facing the robot's back (CENTER_DEG). From Turret Calibration. */
     public static double CENTER_POSITION = 0.5;
-    /** Turret degrees per 1.0 of servo position (sign = direction). CAD predicts about 403. From Turret Calibration. */
-    public static double DEG_PER_POSITION = 403.0;
+    /**
+     * Turret degrees per 1.0 of servo position on the right half of travel (angles from 180 up through 270). Sign =
+     * direction: negative = a higher servo position lowers the angle. CAD predicts about 403; checked on the robot (+403
+     * turned it the wrong way). From Turret Calibration.
+     */
+    public static double DEG_PER_POSITION = -403.0;
+    /**
+     * Same, on the left half of travel (angles from 180 down through 90 and 0). The servo is not linear across its
+     * travel, so one scale left one side off; Turret Calibration measures each half.
+     */
+    public static double LEFT_DEG_PER_POSITION = -403.0;
     /** Gap kept from each end of travel. */
     public static double LIMIT_MARGIN_DEG = 1.0;
     /** Past a limit by this much on the current side: wait at the limit instead of swinging around. */
-    public static double WRAP_HYSTERESIS_DEG = 10.0;
+    public static double WRAP_HYSTERESIS_DEG = 20.0;
 
     public static double SLEW_DEG_PER_SEC = 500;
     public static double SETTLE_TOLERANCE_DEG = 2.0;
     /** Lead the command by turret rate x this so the turret keeps up while turning. Start at 0. */
     public static double LAG_S = 0.0;
     public static double TRIM_STEP_DEG = 1.0;
+
+    /**
+     * While tracking, the servos only move once the target is this far from where they were sent, degrees. Odometry
+     * noise and the robot shaking (driving, balls feeding) moved the aim a fraction of a degree every loop and the
+     * turret buzzed left and right after it. Well under SETTLE_TOLERANCE_DEG so the shot is still on.
+     */
+    public static double TRACK_DEADBAND_DEG = 0.75;
 
     public enum Mode { TRACK, HOLD, RAW }
 
@@ -98,7 +114,7 @@ public class Turret implements Mechanism {
         switch (mode) {
             case TRACK:
                 requestedDeg = trackingDeg + trackingRateDegPerS * LAG_S + trimDeg;
-                command(chooseAngle(requestedDeg));
+                command(deadbanded(chooseAngle(requestedDeg), commandedDeg, TRACK_DEADBAND_DEG));
                 break;
             case HOLD:
                 requestedDeg = holdDeg;
@@ -205,12 +221,15 @@ public class Turret implements Mechanism {
         return Math.max(degreesAt(0), degreesAt(1)) - LIMIT_MARGIN_DEG;
     }
 
+    /** Right half (180 and up) uses DEG_PER_POSITION, left half (below 180) LEFT_DEG_PER_POSITION. */
     public static double degreesAt(double position) {
-        return CENTER_DEG + (position - CENTER_POSITION) * DEG_PER_POSITION;
+        double right = CENTER_DEG + (position - CENTER_POSITION) * DEG_PER_POSITION;
+        return right >= CENTER_DEG ? right : CENTER_DEG + (position - CENTER_POSITION) * LEFT_DEG_PER_POSITION;
     }
 
     public static double positionAt(double degrees) {
-        return CENTER_POSITION + (degrees - CENTER_DEG) / DEG_PER_POSITION;
+        double degPerPosition = degrees >= CENTER_DEG ? DEG_PER_POSITION : LEFT_DEG_PER_POSITION;
+        return CENTER_POSITION + (degrees - CENTER_DEG) / degPerPosition;
     }
 
     /** Servo position with the turret facing the robot's back (the calibration's center). */
@@ -218,12 +237,23 @@ public class Turret implements Mechanism {
         return CENTER_POSITION;
     }
 
-    /** A new calibration, live (Turret Calibration). Copy the numbers into CENTER_POSITION / DEG_PER_POSITION. */
+    /** One scale for both halves. */
     public static void setCalibration(double centerPosition, double degPerPosition) {
-        CENTER_POSITION = centerPosition;
-        DEG_PER_POSITION = degPerPosition;
+        setCalibration(centerPosition, degPerPosition, degPerPosition);
     }
 
+    /** A new calibration, live (Turret Calibration). Copy the numbers into Turret.java. */
+    public static void setCalibration(double centerPosition, double leftDegPerPosition, double rightDegPerPosition) {
+        CENTER_POSITION = centerPosition;
+        LEFT_DEG_PER_POSITION = leftDegPerPosition;
+        DEG_PER_POSITION = rightDegPerPosition;
+    }
+
+
+    /** target, unless it is within deadbandDeg of current: then current (the servos stay put). */
+    static double deadbanded(double target, double current, double deadbandDeg) {
+        return Math.abs(target - current) < deadbandDeg ? current : target;
+    }
 
     private double chooseAngle(double degrees) {
         return chooseAngle(degrees, commandedDeg, minDeg(), maxDeg(), WRAP_HYSTERESIS_DEG);

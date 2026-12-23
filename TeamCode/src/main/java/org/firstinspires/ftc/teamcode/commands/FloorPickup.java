@@ -45,6 +45,8 @@ final class FloorPickup {
     /** The sweep's hold heading, radians. */
     private double setpoint;
     private boolean driving;
+    /** The pickup held short of a nectar (the intake stops at once, without AFTER_MS). */
+    private boolean nectarHold;
 
     FloorPickup(Robot robot, int maxBalls) {
         this.robot = robot;
@@ -92,6 +94,15 @@ final class FloorPickup {
         }
     }
 
+    /** The nectar the watch has seen (obstacles the plan keeps clear of). */
+    private List<FloorBall> nectar() {
+        try {
+            return watch.nectar();
+        } catch (RuntimeException e) {
+            return Collections.emptyList();
+        }
+    }
+
     private Command flow() {
         if (watch.blind()) {
             return Commands.lazy(() -> planAndDrive(robot.pose()));
@@ -115,7 +126,7 @@ final class FloorPickup {
      * heading, then plan.
      */
     private Command sweepOn() {
-        double next = FloorCommands.SCAN_ENABLED ? scan.next(alliance, maxBalls, balls()) : Double.NaN;
+        double next = FloorCommands.SCAN_ENABLED ? scan.next(alliance, maxBalls, balls(), nectar()) : Double.NaN;
         if (!Double.isNaN(next)) {
             return ramp(next).raceWith(Commands.waitUntil(this::enough)).then(Commands.lazy(this::sweepOn));
         }
@@ -158,14 +169,27 @@ final class FloorPickup {
     /** Plan from start with every ball seen, then drive it (re-planning on the way); nothing to take = done. */
     private Command planAndDrive(Pose start) {
         List<FloorBall> seen = balls();
-        BallPlan plan = FloorCommands.plan(start, seen, 1 + scan.sides(), alliance, maxBalls);
+        List<FloorBall> nectar = nectar();
+        BallPlan plan = FloorCommands.plan(start, seen, nectar, 1 + scan.sides(), alliance, maxBalls);
+        // Short of the balls wanted (a rail or a flower in the way)? Plan from a detour point around it instead.
+        FloorCommands.Detour detour = FloorCommands.detour(start, seen, nectar, alliance, maxBalls, plan);
+        Command lead = Commands.instant(() -> { });
+        if (detour != null) {
+            plan = FloorCommands.plan(detour.end, seen, nectar, 1 + scan.sides(), alliance, maxBalls);
+            FloorCommands.logDetour(start, detour);
+            double h = detour.end.heading();
+            lead = AutoCommands.turnTo(robot, new Pose(start.x(), start.y(), h))
+                    .then(AutoCommands.drive(robot, FloorCommands.legsPath(start.x(), start.y(), detour.legs, h)));
+        }
         FloorCommands.recordWatch(watch.lines());
-        replanner.start(plan, seen, nowMs());
+        replanner.start(plan, seen, nectar, nowMs());
         if (plan.isEmpty()) {
             return Commands.instant(() -> { });
         }
-        return Commands.instant(() -> driving = true)
-                .then(deadline(sequential(Commands.lazy(this::stages), Commands.waitMs(FloorCommands.AFTER_MS)),
+        // Held short of a nectar: stop the rollers at once (no AFTER_MS), they could pull it in.
+        return lead.then(Commands.instant(() -> driving = true))
+                .then(deadline(sequential(Commands.lazy(this::stages), Commands.lazy(() -> nectarHold
+                                ? Commands.instant(() -> { }) : Commands.waitMs(FloorCommands.AFTER_MS))),
                         robot.intake.intake()))
                 .then(robot.intake.stopIntake())
                 .then(Commands.instant(() -> {
@@ -205,17 +229,23 @@ final class FloorPickup {
                     }
                     long t0 = System.nanoTime();
                     List<FloorBall> seen = balls();
-                    BallPlan next = replanner.check(robot.pose(), seen, nowMs());
+                    List<FloorBall> nectar = nectar();
+                    BallPlan next = replanner.check(robot.pose(), seen, nectar, nowMs());
                     if (next != null) {
                         switched[0] = true;
-                        FloorCommands.recordReplan(next, replanner.allCovered(), seen, replanner.replans(),
+                        FloorCommands.recordReplan(next, replanner.allCovered(), seen, nectar, replanner.replans(),
                                 (System.nanoTime() - t0) / 1e6);
                         FloorCommands.recordWatch(watch.lines());
                     } else if (replanner.held()) {
-                        // The rest would take extras or push a ball and no valid plan is left: stop here, short of
-                        // them (the race cancels the stage).
+                        // The rest would take extras, push a ball or come too close to a nectar and no valid plan is
+                        // left: stop here, short of them (the race cancels the stage).
                         held[0] = true;
                         gaveUp[0] = true;
+                        nectarHold = replanner.safetyReason().startsWith(Replanner.NECTAR);
+                        FloorCommands.recordNectar(nectar);
+                    } else if (nectar.size() != FloorCommands.lastNectar().size()) {
+                        // A nectar seen (or lost) with no switch: shown on the field all the same.
+                        FloorCommands.recordNectar(nectar);
                     }
                     FloorCommands.recordSafety(replanner.safetyReplans(),
                             replanner.safetyReason() + (held[0] ? " -> held" : ""));

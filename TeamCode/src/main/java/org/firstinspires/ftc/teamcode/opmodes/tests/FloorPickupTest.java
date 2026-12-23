@@ -13,6 +13,7 @@ import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallFinder;
+import org.firstinspires.ftc.teamcode.vision.BallGeometry;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.BallPlan;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
@@ -67,6 +68,9 @@ public class FloorPickupTest extends NextOpMode {
     private static final String SWATH_COLOR = "#90CAF9";
     private static final int DRAW_EVERY = 4;
     private static final double BALL_DRAW_RADIUS_IN = 1.4;
+    /** Nectar (an obstacle, never taken): the ball itself, and the keep-out ring the footprint must stay out of. */
+    private static final String NECTAR_COLOR = "#D32F2F";
+    private static final String NECTAR_RING_COLOR = "#FF8A80";
 
     private final Robot robot;
     private final RobotTelemetry tele;
@@ -80,6 +84,7 @@ public class FloorPickupTest extends NextOpMode {
     private BallPlan previewCurve = BallPlan.EMPTY;
     private double previewPlanMs;
     private List<String> previewReasons = Collections.emptyList();
+    private List<FloorBall> previewNectar = Collections.emptyList();
 
     public FloorPickupTest(Robot robot) {
         super(robot, BulkReadHook.INSTANCE, robot.initCheck());
@@ -182,14 +187,20 @@ public class FloorPickupTest extends NextOpMode {
         if (seen == null) {
             return;
         }
+        try {
+            previewNectar = previewLook.nectar();
+        } catch (RuntimeException e) {
+            previewNectar = Collections.emptyList();
+        }
         previewLook = null;
         Pose pose = previewPose;
         previewSeen = seen;
         long t0 = System.nanoTime();
-        previewCurve = BallPicker.plan(pose, previewSeen, robot.alliance(), MAX_BALLS);
+        previewCurve = BallPicker.plan(pose, previewSeen, previewNectar, robot.alliance(), MAX_BALLS);
         previewCurve.samples();
         previewPlanMs = (System.nanoTime() - t0) / 1e6;
-        previewReasons = BallPicker.whyNot(pose, previewSeen, robot.alliance(), MAX_BALLS, previewCurve.covered());
+        previewReasons = BallPicker.whyNot(pose, previewSeen, previewNectar, robot.alliance(), MAX_BALLS,
+                previewCurve.covered());
     }
 
     /**
@@ -213,6 +224,18 @@ public class FloorPickupTest extends NextOpMode {
                 FieldDrawing.line(a.x(), a.y(), b.x(), b.y(), color);
             }
             drawCurve(stage.samples(), color);
+        }
+    }
+
+    /**
+     * Nectar (dark red, its real size) with its keep-out ring (light red, NECTAR_RADIUS_IN + NECTAR_MARGIN_IN: no part
+     * of the footprint may enter it).
+     */
+    static void drawNectar(List<FloorBall> nectar) {
+        double ring = BallGeometry.NECTAR_RADIUS_IN + BallPicker.NECTAR_MARGIN_IN;
+        for (FloorBall n : nectar) {
+            FieldDrawing.circle(n.x, n.y, BallGeometry.NECTAR_RADIUS_IN, NECTAR_COLOR);
+            FieldDrawing.circle(n.x, n.y, ring, NECTAR_RING_COLOR);
         }
     }
 
@@ -273,6 +296,9 @@ public class FloorPickupTest extends NextOpMode {
             String why = FloorCommands.lastSafetyReason();
             tele.add("safety", String.format(Locale.US, "%d safety re-plan(s)%s", FloorCommands.lastSafetyReplans(),
                     why.isEmpty() ? "" : " (last: " + why + ")"));
+            if (!FloorCommands.lastNectarNote().isEmpty()) {
+                tele.add("nectar", FloorCommands.lastNectarNote());
+            }
             int line = 0;
             for (String camera : FloorCommands.lastWatchLines()) {
                 tele.detail("run camera " + (line++), camera);
@@ -296,6 +322,9 @@ public class FloorPickupTest extends NextOpMode {
                 tele.detail("preview stage " + (st++), stage);
             }
             showReasons(previewSeen, previewReasons);
+            if (!previewNectar.isEmpty()) {
+                tele.add("preview nectar", previewNectar.size() + " seen (kept clear of)");
+            }
             if (finder instanceof LimelightBallFinder) {
                 int i = 0;
                 for (String line : ((LimelightBallFinder) finder).lastDetections()) {
@@ -309,6 +338,8 @@ public class FloorPickupTest extends NextOpMode {
         drawPlan(running ? FloorCommands.lastSeen() : previewSeen,
                 running ? FloorCommands.lastCovered() : previewCurve.covered(),
                 running ? FloorCommands.lastStages() : previewCurve.stages());
+        drawNectar(running ? FloorCommands.lastNectar() : previewNectar);
+        FieldDrawing.obstacles();
         FieldDrawing.robot(pose);
         tele.endFrame();
     }

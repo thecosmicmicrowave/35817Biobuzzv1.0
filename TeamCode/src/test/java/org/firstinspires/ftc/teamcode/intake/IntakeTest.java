@@ -98,6 +98,23 @@ public class IntakeTest {
     }
 
     @Test
+    public void teleopIntakeNeverWatchesForAFifthBall() throws InterruptedException {
+        int[] reads = {0};
+        intake.setStage1AmpsSource(() -> {
+            reads[0]++;
+            return 9.0;
+        });
+        intake.intakeManual().schedule();
+        long end = System.nanoTime() + (long) ((Intake.OVERPOSSESS_START_IGNORE_MS + 200) * 1e6);
+        while (System.nanoTime() < end) {
+            Scheduler.execute();
+            assertStages(Intake.STAGE1_INTAKE_POWER, Intake.STAGE2_INTAKE_POWER);
+            Thread.sleep(10);
+        }
+        assertEquals(0, reads[0]);
+    }
+
+    @Test
     public void intakeOverridingAFeedRunsTheIntake() {
         startFeed();
         intake.intake().schedule();
@@ -111,6 +128,37 @@ public class IntakeTest {
         intake.eject().schedule();
         Scheduler.execute();
         assertStages(Intake.EJECT_POWER, Intake.EJECT_POWER);
+    }
+
+    @Test
+    public void ejectPulsesStartOnThenAlternate() {
+        double savedOn = Intake.EJECT_PULSE_ON_MS;
+        double savedOff = Intake.EJECT_PULSE_OFF_MS;
+        try {
+            Intake.EJECT_PULSE_ON_MS = 150;
+            Intake.EJECT_PULSE_OFF_MS = 300;
+            assertEquals(true, Intake.pulseOn(0));
+            assertEquals(true, Intake.pulseOn(149));
+            assertEquals(false, Intake.pulseOn(150));
+            assertEquals(false, Intake.pulseOn(449));
+            assertEquals(true, Intake.pulseOn(450));
+            Intake.EJECT_PULSE_ON_MS = 0;
+            Intake.EJECT_PULSE_OFF_MS = 0;
+            assertEquals(false, Intake.pulseOn(10));
+        } finally {
+            Intake.EJECT_PULSE_ON_MS = savedOn;
+            Intake.EJECT_PULSE_OFF_MS = savedOff;
+        }
+    }
+
+    @Test
+    public void ejectPulsesEjectFirstAndStopTheStagesWhenCancelled() {
+        Command pulses = intake.ejectPulses();
+        pulses.schedule();
+        Scheduler.execute();
+        assertStages(Intake.EJECT_POWER, Intake.EJECT_POWER);
+        pulses.cancel();
+        assertStages(0, 0);
     }
 
     @Test

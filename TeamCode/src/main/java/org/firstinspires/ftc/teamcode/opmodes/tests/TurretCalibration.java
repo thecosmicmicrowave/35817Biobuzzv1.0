@@ -21,10 +21,11 @@ import dev.nextftc.robot.triggers.CommandGamepad;
  *   A = record BACK (shooter points at the robot's back: the middle of travel)
  *   X = record LEFT 90 (points out the robot's left side)
  *   B = record RIGHT 90 (points out the robot's right side, 270 deg)
- *   Y = apply: sets CENTER_POSITION and DEG_PER_POSITION live, turret goes to 180 deg (back)
+ *   Y = apply: sets CENTER_POSITION, LEFT_DEG_PER_POSITION and DEG_PER_POSITION live, turret goes to 180 deg (back)
  *   RB = check sweep 180, 90, 270, 0, 180 using the applied numbers
  *   back = back to jogging
- * Then copy the two printed lines into Turret.java.
+ * Then copy the three printed lines into Turret.java. Each half gets its own scale: back to left 90 for the left half,
+ * back to right 90 for the right half.
  */
 @NextTeleop(name = "Turret Calibration", group = "test")
 public class TurretCalibration extends NextOpMode {
@@ -72,15 +73,21 @@ public class TurretCalibration extends NextOpMode {
         return !Double.isNaN(back) &&!Double.isNaN(left) && !Double.isNaN(right) && left != right;
     }
 
-    private double degPerPosition() {
-        return 180.0 / (right - left);
+    /** Left half: back (180) to left (90). */
+    private double leftDegPerPosition() {
+        return (90.0 - Turret.CENTER_DEG) / (left - back);
+    }
+
+    /** Right half: back (180) to right (270). */
+    private double rightDegPerPosition() {
+        return (270.0 - Turret.CENTER_DEG) / (right - back);
     }
 
     private void apply() {
         if (!allRecorded()) {
             return;
         }
-        Turret.setCalibration(back, degPerPosition());
+        Turret.setCalibration(back, leftDegPerPosition(), rightDegPerPosition());
         applied = true;
         sweeping = false;
         robot.turret.hold(Turret.CENTER_DEG);
@@ -131,13 +138,16 @@ public class TurretCalibration extends NextOpMode {
         tele.add("jog position", String.format("%.4f", position));
         tele.add("back / left / right", String.format("%.4f / %.4f / %.4f", back, left, right));
         if (allRecorded()) {
-            double degPerPosition = degPerPosition();
-            double midpointErrorDeg = (back - (left + right) / 2) * degPerPosition;
+            double leftScale = leftDegPerPosition();
+            double rightScale = rightDegPerPosition();
             tele.add("paste", String.format(Locale.US, "public static double CENTER_POSITION = %.4f;", back));
-            tele.add("paste", String.format(Locale.US, "public static double DEG_PER_POSITION = %.1f;", degPerPosition));
-            tele.add("back mark vs left/right midpoint", String.format("%.1f deg (should be near 0)", midpointErrorDeg));
-            tele.add("range", String.format("%.0f to %.0f deg (CAD predicts about 403 total)",
-                    Turret.CENTER_DEG + (0 - back) * degPerPosition, Turret.CENTER_DEG + (1 - back) * degPerPosition));
+            tele.add("paste", String.format(Locale.US, "public static double DEG_PER_POSITION = %.1f;", rightScale));
+            tele.add("paste", String.format(Locale.US, "public static double LEFT_DEG_PER_POSITION = %.1f;", leftScale));
+            tele.add("left vs right scale", String.format("%.1f vs %.1f deg per position (equal = linear servo)",
+                    leftScale, rightScale));
+            double atZero = Turret.CENTER_DEG + (0 - back) * (rightScale * (0 - back) >= 0 ? rightScale : leftScale);
+            double atOne = Turret.CENTER_DEG + (1 - back) * (rightScale * (1 - back) >= 0 ? rightScale : leftScale);
+            tele.add("range", String.format("%.0f to %.0f deg (CAD predicts about 403 total)", atZero, atOne));
         }
         tele.add("applied", applied ? String.format("yes: turret %.1f deg", robot.turret.commandedDeg()) : "no (Y)");
         tele.add("sweeping", sweeping);

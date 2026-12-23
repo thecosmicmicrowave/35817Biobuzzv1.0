@@ -13,6 +13,7 @@ import org.firstinspires.ftc.teamcode.autos.StepMarks;
 import org.firstinspires.ftc.teamcode.commands.FloorCommands;
 import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
+import org.firstinspires.ftc.teamcode.vision.BallGeometry;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.FakeBallFinder;
 import org.firstinspires.ftc.teamcode.vision.FloorBall;
@@ -84,7 +85,7 @@ public class FloorPickupSim extends NextOpModeSim {
 
     /**
      * The scan: facing +x, two balls in the camera view and two more up and to the left that only show once the
-     * robot has turned SCAN_DEG left (33 and 41 deg off the start heading, 8 and 18 deg off the scan heading).
+     * robot has turned SCAN_LEFT_DEG left (33 and 41 deg off the start heading, 8 and 18 deg off the scan heading).
      */
     public static final class Scan extends FloorPickupSim {
         public static final double[] START = {92, 25, 0};
@@ -102,7 +103,8 @@ public class FloorPickupSim extends NextOpModeSim {
      */
     public static class Stages extends FloorPickupSim {
         public static final double[] START = {115, 20, Math.PI / 2};
-        public static final double[][] BALLS = {{105, 50}, {105, 58}, {128, 40}, {128, 48}, {60, 30}};
+        // 2026-12-03: the pair moved from x 105 to 108: at 105 the robot over them was on the hive rail's border.
+        public static final double[][] BALLS = {{108, 50}, {108, 58}, {128, 40}, {128, 48}, {60, 30}};
 
         @Override
         protected NextOpMode create(Robot robot) {
@@ -189,6 +191,8 @@ public class FloorPickupSim extends NextOpModeSim {
         @Override
         protected NextOpMode create(Robot robot) {
             FloorCommands.PICKUP_PCT = PICKUP_PCT;
+            // Tuned with the camera seeing 72 in out (the cluster is ~58 in from the start).
+            BallGeometry.MAX_RANGE_IN = 72;
             Auto auto = new Auto(robot, START, BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
             auto.addCluster(CLUSTER, REVEAL_IN);
             return auto;
@@ -205,6 +209,7 @@ public class FloorPickupSim extends NextOpModeSim {
         @Override
         protected NextOpMode create(Robot robot) {
             FloorCommands.PICKUP_PCT = Cluster.PICKUP_PCT;
+            BallGeometry.MAX_RANGE_IN = 72;
             Auto auto = new Auto(robot, Cluster.START, BALLS, true, 1, CAMERA_LATENCY_MS, CAMERA_FRAME_MS);
             auto.addCluster(Cluster.CLUSTER, Cluster.REVEAL_IN);
             return auto;

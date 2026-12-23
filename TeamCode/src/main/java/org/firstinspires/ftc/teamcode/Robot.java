@@ -104,9 +104,10 @@ public class Robot implements NextRobot {
 
 
     /**
-     * Fresh motor and servo objects and the battery sensor. Call first in every OpMode constructor. This Robot lives
-     * for the app session, but a Driver Station "Restart Robot" or a config activation builds a new hardware map, and
-     * hardware objects kept from an earlier OpMode would go on writing to its closed devices.
+     * Fresh servo objects and the battery sensor. Call first in every OpMode constructor. Motors are made once for the
+     * app session, as in v1.0: rebuilding them each OpMode sent their first-use setup to the hub at every PLAY, which
+     * lined up with the OctoQuad read bursts. After a Driver Station "Restart Robot" or a config activation, power-cycle
+     * the robot so the motors are not left on the closed hardware map.
      */
     public void bindHardware(HardwareMap hardwareMap) {
         initError = null;
@@ -114,9 +115,6 @@ public class Robot implements NextRobot {
             odoLog.close();
         }
         odoLog = new OdometryDebugLog();
-        NextMotor.Companion.getMotorEventLoop().clear();
-        flywheel.bindMotors();
-        intake.bindMotors();
         turret.bindServos();
         hood.bindServos();
         flower.bindServos();
@@ -155,7 +153,10 @@ public class Robot implements NextRobot {
         follower.setPose(startPose);
         LimitedMecanum.velocity = follower::velocity;
         LimitedMecanum.heading = () -> follower.pose().heading();
+        SharedOctoQuadLocalizer built = localizer;
+        LimitedMecanum.poseLost = built::lost;
         solver.reset();
+        solver.setShootOnMove(true);
         lastSolveNanos = 0;
     }
 
@@ -165,6 +166,7 @@ public class Robot implements NextRobot {
         cell = HiveCell.A;
         handoff.clear();
         initFollower(hardwareMap, startPose);
+        solver.setShootOnMove(false); // auto shoots standing still: no lead
         if (initError == null) {
             handoff.beginAuto(startPose);
         }
@@ -275,6 +277,7 @@ public class Robot implements NextRobot {
         double vy = velocity == null ? 0 : velocity.vy;
         double omega = velocity == null ? 0 : velocity.omega;
         ShotSolution shot = solver.update(pose.x(), pose.y(), pose.heading(), vx, vy, omega, dt,
+                Field.aimX(alliance, cell), Field.aimY(alliance, cell),
                 Field.cellX(alliance, cell), Field.cellY(alliance, cell));
         turret.setTracking(shot.turretDeg, shot.turretRateDegPerS);
         hood.setTracking(ShotTable.hood(shot.distanceIn));
@@ -359,6 +362,28 @@ public class Robot implements NextRobot {
         Pose pose = Field.restartPose(alliance, restartSlot);
         follower.setPose(pose);
         follower.hold(pose);
+        solver.reset();
+    }
+
+    /** Keep y, set x to xIn and the heading to headingRad (field frame): fixes drifted odometry in teleop. */
+    public void resetXAndHeading(double xIn, double headingRad) {
+        Pose now = follower.pose();
+        Pose reset = new Pose(xIn, now.y(), headingRad);
+        follower.setPose(reset);
+        if (follower.holding()) {
+            follower.hold(reset); // the old hold target is the old pose: the robot would drive and turn back to it
+        }
+        solver.reset();
+    }
+
+    /** Keep x, set y and the heading from Field.wallResetPose: front bumper flush on the left or right wall. */
+    public void resetOnWall(boolean leftWall) {
+        Pose wall = Field.wallResetPose(alliance, leftWall);
+        Pose reset = new Pose(follower.pose().x(), wall.y(), wall.heading());
+        follower.setPose(reset);
+        if (follower.holding()) {
+            follower.hold(reset); // the old hold target is the old pose: the robot would drive and turn back to it
+        }
         solver.reset();
     }
 

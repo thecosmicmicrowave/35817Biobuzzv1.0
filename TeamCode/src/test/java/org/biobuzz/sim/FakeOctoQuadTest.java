@@ -10,7 +10,6 @@ import com.qualcomm.hardware.digitalchickenlabs.OctoQuad.EncoderDirection;
 import com.qualcomm.hardware.digitalchickenlabs.OctoQuad.LocalizerDataBlock;
 import com.qualcomm.hardware.digitalchickenlabs.OctoQuad.LocalizerStatus;
 
-import org.firstinspires.ftc.teamcode.shooter.Flywheel;
 import org.junit.Test;
 
 /**
@@ -138,24 +137,6 @@ public class FakeOctoQuadTest {
     }
 
     @Test
-    public void flywheelSpunForwardReadsPositiveRpmThroughTheCodesOwnFormula() {
-        BiobuzzSim sim = new BiobuzzSim();
-        FakeOctoQuad device = sim.octoQuad();
-        device.setSingleEncoderDirection(Flywheel.OCTOQUAD_PORT,
-                Flywheel.ENCODER_REVERSED ? EncoderDirection.REVERSE : EncoderDirection.FORWARD);
-        device.setSingleVelocitySampleInterval(Flywheel.OCTOQUAD_PORT, Flywheel.VELOCITY_WINDOW_MS);
-        ((SimMotor) sim.hardwareMap.get(Flywheel.MOTOR_1)).setPower(1.0);
-        for (int i = 0; i < 100; i++) {
-            sim.step(0.02);
-        }
-        read(device);
-        double rpm = encoders.velocities[Flywheel.OCTOQUAD_PORT] * (1000.0 / Flywheel.VELOCITY_WINDOW_MS)
-                / Flywheel.COUNTS_PER_REV * 60.0;
-        assertTrue("model " + sim.flywheelRpm() + " RPM", sim.flywheelRpm() > 3000);
-        assertEquals(sim.flywheelRpm(), rpm, 43);
-    }
-
-    @Test
     public void placingThePlantNeverShowsUpAsMotionAndSetLocalizerPoseNeverMovesIt() {
         BiobuzzSim sim = new BiobuzzSim();
         sim.placeAt(110.3, 133.21, Math.PI / 2);
@@ -191,6 +172,5 @@ public class FakeOctoQuadTest {
         } catch (UnsupportedOperationException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("setLocalizerHeading"));
         }
-        assertTrue(OctoQuad.NUM_ENCODERS > Flywheel.OCTOQUAD_PORT);
     }
 }

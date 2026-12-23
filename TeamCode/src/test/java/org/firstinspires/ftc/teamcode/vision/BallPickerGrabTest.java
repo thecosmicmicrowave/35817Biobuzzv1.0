@@ -8,6 +8,7 @@ import com.pedropathing.math.Pose;
 
 import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.field.Field;
+import org.firstinspires.ftc.teamcode.field.FieldObstacles;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -28,6 +29,7 @@ public class BallPickerGrabTest {
     private double[] saved;
     private int savedMax;
     private double[] savedFrame;
+    private double[] savedObstacles;
 
     @Before
     public void setUp() {
@@ -45,6 +47,7 @@ public class BallPickerGrabTest {
         Field.FRAME_MAX_X = 91.5 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MIN_Y = 47.3 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MAX_Y = 96.7 - (144 - Field.SIZE_IN) / 2;
+        savedObstacles = FieldObstacles.openFloor(); // open floor; obstacle tests put the real ones back
     }
 
     @After
@@ -59,6 +62,7 @@ public class BallPickerGrabTest {
         Field.FRAME_MAX_X = savedFrame[1];
         Field.FRAME_MIN_Y = savedFrame[2];
         Field.FRAME_MAX_Y = savedFrame[3];
+        FieldObstacles.restore(savedObstacles);
     }
 
     /** The grab zone, worked out here independently of BallPicker. */

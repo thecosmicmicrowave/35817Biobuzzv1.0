@@ -1,7 +1,9 @@
 package org.firstinspires.ftc.teamcode.vision;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.firstinspires.ftc.teamcode.field.Alliance;
 import org.firstinspires.ftc.teamcode.field.HiveCell;
@@ -16,39 +18,75 @@ import java.util.List;
 
 public class TipJudgeTest {
 
+    /** Camera frame spacing in these tests, seconds (about 33 fps). */
+    private static final double DT = 0.03;
+
     private double[] saved;
-    private int savedFrames;
+    private int[] savedFrames;
 
     @Before
     public void setUp() {
-        saved = new double[] {TipJudge.TILT_DEADBAND_DEG, TipJudge.HEIGHT_DEADBAND_IN, TipJudge.MIN_DECISION_MARGIN,
-                TipJudge.STALE_S, TipJudge.UP_TILT_SIGN};
-        savedFrames = TipJudge.CONFIRM_FRAMES;
-        TipJudge.TILT_DEADBAND_DEG = 5;
-        TipJudge.HEIGHT_DEADBAND_IN = 1;
+        saved = new double[] {TipJudge.VISIBLE_WINDOW_S, TipJudge.MIN_DECISION_MARGIN, TipJudge.STALE_S,
+                TipJudge.TILT_SIGN_A, TipJudge.TILT_SIGN_B, TipJudge.TILT_ZERO_A_DEG, TipJudge.TILT_ZERO_B_DEG,
+                TipJudge.TILT_DEADBAND_DEG};
+        savedFrames = new int[] {TipJudge.MIN_SEEN_FRAMES, TipJudge.MIN_FRAMES_FOR_GONE, TipJudge.TILT_TAG_AXIS};
+        TipJudge.VISIBLE_WINDOW_S = 0.6;
+        TipJudge.MIN_SEEN_FRAMES = 2;
+        TipJudge.MIN_FRAMES_FOR_GONE = 5;
         TipJudge.MIN_DECISION_MARGIN = 20;
         TipJudge.STALE_S = 0.5;
-        TipJudge.UP_TILT_SIGN = 1;
-        TipJudge.CONFIRM_FRAMES = 3;
+        TipJudge.TILT_TAG_AXIS = TipJudge.TAG_UP;
+        TipJudge.TILT_SIGN_A = 1;
+        TipJudge.TILT_SIGN_B = 1;
+        TipJudge.TILT_ZERO_A_DEG = 0;
+        TipJudge.TILT_ZERO_B_DEG = 0;
+        TipJudge.TILT_DEADBAND_DEG = 8;
     }
 
     @After
     public void tearDown() {
-        TipJudge.TILT_DEADBAND_DEG = saved[0];
-        TipJudge.HEIGHT_DEADBAND_IN = saved[1];
-        TipJudge.MIN_DECISION_MARGIN = saved[2];
-        TipJudge.STALE_S = saved[3];
-        TipJudge.UP_TILT_SIGN = saved[4];
-        TipJudge.CONFIRM_FRAMES = savedFrames;
+        TipJudge.VISIBLE_WINDOW_S = saved[0];
+        TipJudge.MIN_DECISION_MARGIN = saved[1];
+        TipJudge.STALE_S = saved[2];
+        TipJudge.TILT_SIGN_A = saved[3];
+        TipJudge.TILT_SIGN_B = saved[4];
+        TipJudge.TILT_ZERO_A_DEG = saved[5];
+        TipJudge.TILT_ZERO_B_DEG = saved[6];
+        TipJudge.TILT_DEADBAND_DEG = saved[7];
+        TipJudge.MIN_SEEN_FRAMES = savedFrames[0];
+        TipJudge.MIN_FRAMES_FOR_GONE = savedFrames[1];
+        TipJudge.TILT_TAG_AXIS = savedFrames[2];
     }
 
-    private static TagReading tag(int id, double tiltDeg, double heightIn) {
-        return new TagReading(id, tiltDeg, heightIn, 50);
+    /** A seen cell whose tag axes all sit 30 deg above horizontal (cell A up on the robot: tag up +30.9). */
+    private static TagReading tag(int id) {
+        return tilted(id, 30);
     }
 
-    /** Blue: A tags 42-45 at height a, B tags 38-41 at height b, level. */
-    private static List<TagReading> blueBoth(double a, double b) {
-        return Arrays.asList(tag(42, 0, a), tag(43, 0, a), tag(38, 0, b), tag(39, 0, b));
+    /** A seen cell with every tag axis at this elevation, degrees. */
+    private static TagReading tilted(int id, double elevDeg) {
+        return TagReading.world(id, 40, elevDeg, 50);
+    }
+
+    private static List<TagReading> seen(int id) {
+        return Collections.singletonList(tag(id));
+    }
+
+    private static final List<TagReading> NONE = Collections.emptyList();
+
+    /** n frames from time t0, every DT, all with these tags, aimed, streaming; returns the time of the last frame. */
+    private static double frames(TipJudge judge, int n, double t0, List<TagReading> tags, HiveCell facing) {
+        return frames(judge, n, t0, tags, facing, true, true);
+    }
+
+    private static double frames(TipJudge judge, int n, double t0, List<TagReading> tags, HiveCell facing,
+            boolean aimed, boolean streaming) {
+        double t = t0;
+        for (int i = 0; i < n; i++) {
+            t = t0 + i * DT;
+            judge.frame(tags, facing, aimed, streaming, t);
+        }
+        return t;
     }
 
     @Test
@@ -67,71 +105,206 @@ public class TipJudgeTest {
     }
 
     @Test
-    public void bothClustersSeenTheHigherCellIsUp() {
-        assertEquals(HiveState.A_UP, TipJudge.decide(blueBoth(20, 10), Alliance.BLUE));
-        assertEquals(HiveState.B_UP, TipJudge.decide(blueBoth(10, 20), Alliance.BLUE));
-        assertEquals("within the height deadband", HiveState.UNKNOWN,
-                TipJudge.decide(blueBoth(10.5, 10), Alliance.BLUE));
-    }
-
-    @Test
-    public void oneClusterSeenDecidesFromItsTilt() {
-        assertEquals(HiveState.A_UP, TipJudge.decide(Collections.singletonList(tag(42, 12, 15)), Alliance.BLUE));
-        assertEquals(HiveState.B_UP, TipJudge.decide(Collections.singletonList(tag(42, -12, 15)), Alliance.BLUE));
-        assertEquals(HiveState.B_UP, TipJudge.decide(Collections.singletonList(tag(38, 12, 15)), Alliance.BLUE));
-        assertEquals("within the tilt deadband", HiveState.UNKNOWN,
-                TipJudge.decide(Collections.singletonList(tag(42, 3, 15)), Alliance.BLUE));
-        TipJudge.UP_TILT_SIGN = -1;
-        assertEquals("sign flipped", HiveState.B_UP,
-                TipJudge.decide(Collections.singletonList(tag(42, 12, 15)), Alliance.BLUE));
-    }
-
-    @Test
-    public void weakTagsAndOtherAllianceTagsAreIgnored() {
-        List<TagReading> tags = new ArrayList<>();
-        tags.add(new TagReading(42, 12, 15, 5));
-        tags.add(tag(34, 12, 15));
-        assertEquals(HiveState.UNKNOWN, TipJudge.decide(tags, Alliance.BLUE));
-        assertEquals(HiveState.UNKNOWN, TipJudge.decide(Collections.singletonList(tag(42, Double.NaN, 15)),
-                Alliance.BLUE));
-    }
-
-    @Test
-    public void stateChangesOnlyAfterConfirmFramesInARow() {
+    public void facingCellSeenMeansItIsUp() {
         TipJudge judge = new TipJudge(Alliance.BLUE);
-        assertEquals("nothing seen yet", HiveState.UNKNOWN, judge.state(0));
-        judge.frame(blueBoth(20, 10), 0.00);
-        judge.frame(blueBoth(20, 10), 0.03);
-        assertEquals("2 of 3 frames", HiveState.UNKNOWN, judge.state(0.03));
-        judge.frame(blueBoth(20, 10), 0.06);
-        assertEquals(HiveState.A_UP, judge.state(0.06));
-        judge.frame(blueBoth(10, 20), 0.09);
-        judge.frame(blueBoth(10, 20), 0.12);
-        assertEquals("tip not confirmed yet", HiveState.A_UP, judge.state(0.12));
-        judge.frame(blueBoth(10, 20), 0.15);
-        assertEquals(HiveState.B_UP, judge.state(0.15));
+        double t = frames(judge, 5, 0, seen(42), HiveCell.A);
+        assertEquals(HiveState.A_UP, judge.current(t));
+        TipJudge other = new TipJudge(Alliance.BLUE);
+        t = frames(other, 5, 0, seen(38), HiveCell.B);
+        assertEquals(HiveState.B_UP, other.current(t));
     }
 
     @Test
-    public void anUndecidedFrameRestartsTheCount() {
-        TipJudge judge = new TipJudge(Alliance.BLUE);
-        judge.frame(blueBoth(20, 10), 0.00);
-        judge.frame(blueBoth(20, 10), 0.03);
-        judge.frame(blueBoth(10.2, 10), 0.06);
-        judge.frame(blueBoth(20, 10), 0.09);
-        assertEquals(HiveState.UNKNOWN, judge.state(0.09));
+    public void facingCellGoneWithAHealthyCameraMeansItIsDown() {
+        TipJudge facingB = new TipJudge(Alliance.BLUE);
+        double t = frames(facingB, 5, 0, NONE, HiveCell.B);
+        assertEquals("B gone = B down = A up", HiveState.A_UP, facingB.current(t));
+        TipJudge facingA = new TipJudge(Alliance.BLUE);
+        t = frames(facingA, 5, 0, NONE, HiveCell.A);
+        assertEquals(HiveState.B_UP, facingA.current(t));
     }
 
     @Test
-    public void noTagsForStaleSecondsIsUnknownUntilSeenAgain() {
+    public void goneNeedsEnoughFramesAndAStreamingCamera() {
         TipJudge judge = new TipJudge(Alliance.BLUE);
-        for (int i = 0; i < 3; i++) {
-            judge.frame(blueBoth(20, 10), i * 0.03);
-        }
-        assertEquals(HiveState.A_UP, judge.state(0.5));
-        judge.frame(Collections.<TagReading>emptyList(), 0.4);
-        assertEquals("stale", HiveState.UNKNOWN, judge.state(0.7));
-        judge.frame(blueBoth(20, 10), 0.8);
-        assertEquals("seen again keeps the confirmed state", HiveState.A_UP, judge.state(0.8));
+        assertEquals("nothing yet", HiveState.UNKNOWN, judge.current(0));
+        assertEquals("nothing latched yet", HiveState.UNKNOWN, judge.state(0));
+        double t = frames(judge, 4, 0, NONE, HiveCell.B);
+        assertEquals("4 frames is too few", HiveState.UNKNOWN, judge.current(t));
+        t = frames(judge, 6, t + DT, NONE, HiveCell.B);
+        assertEquals(HiveState.A_UP, judge.current(t));
+        TipJudge notStreaming = new TipJudge(Alliance.BLUE);
+        t = frames(notStreaming, 10, 0, NONE, HiveCell.B, true, false);
+        assertEquals("camera not streaming", HiveState.UNKNOWN, notStreaming.current(t));
+    }
+
+    @Test
+    public void noFramesForStaleSecondsIsUnknownNow() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 10, 0, seen(38), HiveCell.B);
+        assertEquals(HiveState.B_UP, judge.current(t + 0.4));
+        assertEquals("no frame for 0.6 s", HiveState.UNKNOWN, judge.current(t + 0.6));
+        assertEquals("but the latch remembers", HiveState.B_UP, judge.state(t + 0.6));
+        assertFalse(judge.fresh(t + 0.6));
+    }
+
+    @Test
+    public void oldSightingsLeaveTheWindow() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, seen(38), HiveCell.B);
+        t = frames(judge, 10, t + DT, NONE, HiveCell.B);
+        assertEquals("sightings still in the 0.6 s window", HiveState.B_UP, judge.current(t));
+        t = frames(judge, 20, t + DT, NONE, HiveCell.B);
+        assertEquals("B tipped away: A up", HiveState.A_UP, judge.current(t));
+    }
+
+    @Test
+    public void aSingleFlickerIsNeitherSeenNorGone() {
+        // Seen in 1 of 10 frames: below MIN_SEEN_FRAMES (2) but not 0 -> UNKNOWN (the safe answer at the check).
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, NONE, HiveCell.B);
+        t = frames(judge, 1, t + DT, seen(38), HiveCell.B);
+        t = frames(judge, 4, t + DT, NONE, HiveCell.B);
+        assertEquals(1, judge.facingSeenInWindow(t));
+        assertEquals(10, judge.framesInWindow(t));
+        assertEquals(HiveState.UNKNOWN, judge.current(t));
+        t = frames(judge, 1, t + DT, seen(38), HiveCell.B);
+        assertEquals("seen twice = up", HiveState.B_UP, judge.current(t));
+    }
+
+    @Test
+    public void redAllianceUsesRedIds() {
+        TipJudge seenA = new TipJudge(Alliance.RED);
+        double t = frames(seenA, 5, 0, seen(34), HiveCell.A);
+        assertEquals(HiveState.A_UP, seenA.current(t));
+        TipJudge blueTagsOnRed = new TipJudge(Alliance.RED);
+        t = frames(blueTagsOnRed, 5, 0, seen(42), HiveCell.A);
+        assertEquals("blue tags are not ours: A gone", HiveState.B_UP, blueTagsOnRed.current(t));
+    }
+
+    @Test
+    public void theOtherCellSeenCountsAsItsUp() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 2, 0, seen(42), HiveCell.B);
+        assertEquals("A seen from the B side: A up, even with few frames", HiveState.A_UP, judge.current(t));
+        TipJudge both = new TipJudge(Alliance.BLUE);
+        t = frames(both, 5, 0, Arrays.asList(tag(42), tag(38)), HiveCell.B);
+        assertEquals("both visible contradicts the rule", HiveState.UNKNOWN, both.current(t));
+    }
+
+    @Test
+    public void weakTagsAreNotSeen() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        List<TagReading> weak = new ArrayList<>();
+        weak.add(TagReading.world(38, 40, 30, 5));
+        double t = frames(judge, 5, 0, weak, HiveCell.B);
+        assertEquals(0, judge.facingSeenInWindow(t));
+        assertEquals(HiveState.A_UP, judge.current(t));
+    }
+
+    @Test
+    public void framesWhileTheTurretIsNotOnTheCellDoNotCount() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 10, 0, NONE, HiveCell.B, false, true);
+        assertEquals(0, judge.framesInWindow(t));
+        assertEquals("turret swinging: not gone", HiveState.UNKNOWN, judge.current(t));
+    }
+
+    @Test
+    public void aNewFacingCellStartsTheWindowOver() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, seen(42), HiveCell.A);
+        assertEquals(HiveState.A_UP, judge.current(t));
+        t = frames(judge, 2, t + DT, NONE, HiveCell.B);
+        assertEquals("2 frames facing B", 2, judge.framesInWindow(t));
+        assertEquals(HiveState.UNKNOWN, judge.current(t));
+        assertEquals(HiveCell.B, judge.facing());
+    }
+
+    @Test
+    public void noFacingCellIsUnknown() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 10, 0, NONE, null);
+        assertEquals(HiveState.UNKNOWN, judge.current(t));
+    }
+
+    @Test
+    public void theReasonSaysWhy() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, NONE, HiveCell.B);
+        assertTrue(judge.reason(t), judge.reason(t).contains("gone"));
+        TipJudge notStreaming = new TipJudge(Alliance.BLUE);
+        t = frames(notStreaming, 5, 0, NONE, HiveCell.B, true, false);
+        assertTrue(notStreaming.reason(t), notStreaming.reason(t).contains("not streaming"));
+    }
+
+    // ---------------------------------------------------------------- hybrid: elevation of seen cells
+
+    @Test
+    public void aSeenCellTiltedDownMeansTheOtherIsUp() {
+        // From some spots a DOWN cell A is still visible: its tag-up axis then points below horizontal.
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, Collections.singletonList(tilted(42, -30)), HiveCell.A);
+        assertEquals(HiveState.B_UP, judge.current(t));
+        assertEquals(-30, judge.signedElevation(HiveCell.A, t), 1e-9);
+    }
+
+    @Test
+    public void withinTheDeadbandVisibilityDecides() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, Collections.singletonList(tilted(42, 5)), HiveCell.A);
+        assertEquals("5 deg is inside 8: seen facing cell = up", HiveState.A_UP, judge.current(t));
+        TipJudge other = new TipJudge(Alliance.BLUE);
+        t = frames(other, 5, 0, Collections.singletonList(tilted(42, -5)), HiveCell.B);
+        assertEquals("other cell seen, level: its up", HiveState.A_UP, other.current(t));
+    }
+
+    @Test
+    public void signsZerosAndAxisApply() {
+        TipJudge.TILT_SIGN_A = -1;
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, seen(42), HiveCell.A);
+        assertEquals("A sign flipped: +30 reads down", HiveState.B_UP, judge.current(t));
+        TipJudge.TILT_SIGN_A = 1;
+        TipJudge.TILT_ZERO_A_DEG = 40;
+        TipJudge zeroed = new TipJudge(Alliance.BLUE);
+        t = frames(zeroed, 5, 0, seen(42), HiveCell.A);
+        assertEquals("30 - 40 = -10: down", HiveState.B_UP, zeroed.current(t));
+        TipJudge.TILT_ZERO_A_DEG = 0;
+        TipJudge.TILT_TAG_AXIS = TipJudge.TAG_RIGHT;
+        TipJudge axis = new TipJudge(Alliance.BLUE);
+        t = frames(axis, 5, 0, Collections.singletonList(TagReading.world(42, 40, 30, -30, 0, 50)), HiveCell.A);
+        assertEquals("right axis -30: down", HiveState.B_UP, axis.current(t));
+    }
+
+    @Test
+    public void conflictingVotesAreUnknownAndAgreeingVotesDecide() {
+        TipJudge conflict = new TipJudge(Alliance.BLUE);
+        double t = frames(conflict, 5, 0, Arrays.asList(tilted(42, 30), tilted(38, 30)), HiveCell.A);
+        assertEquals("A up and B up", HiveState.UNKNOWN, conflict.current(t));
+        TipJudge agree = new TipJudge(Alliance.BLUE);
+        t = frames(agree, 5, 0, Arrays.asList(tilted(42, 30), tilted(38, -30)), HiveCell.A);
+        assertEquals("A up and B down", HiveState.A_UP, agree.current(t));
+    }
+
+    // ---------------------------------------------------------------- latch
+
+    @Test
+    public void theLatchHoldsThroughUndecidedWindows() {
+        TipJudge judge = new TipJudge(Alliance.BLUE);
+        double t = frames(judge, 5, 0, seen(42), HiveCell.A);
+        double decided = t;
+        assertEquals(HiveState.A_UP, judge.state(t));
+        assertTrue(judge.fresh(t));
+        long count = judge.decisionCount();
+        t = frames(judge, 30, t + DT, NONE, HiveCell.A, false, true); // turret swinging: no decision
+        assertEquals(HiveState.UNKNOWN, judge.current(t));
+        assertEquals("latched", HiveState.A_UP, judge.state(t));
+        assertFalse(judge.fresh(t));
+        assertEquals(decided, judge.lastDecisionS(), 1e-9);
+        assertEquals("no new decision", count, judge.decisionCount());
+        t = frames(judge, 10, t + DT, NONE, HiveCell.A);
+        assertEquals("A gone: B up, latched anew", HiveState.B_UP, judge.state(t));
+        assertTrue(judge.decisionCount() > count);
     }
 }

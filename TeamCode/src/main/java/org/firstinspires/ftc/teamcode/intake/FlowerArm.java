@@ -28,9 +28,9 @@ public class FlowerArm implements Mechanism {
     public static boolean LEFT_REVERSED = false;
     public static boolean RIGHT_REVERSED = true;
 
-    public static double STOWED_POSITION = 1.0;
-    public static double DEPLOYED_POSITION = 0.0;
-    public static double SPEED_POS_PER_SEC = 0.7;
+    public static double STOWED_POSITION = 0.95;
+    public static double DEPLOYED_POSITION = 0.61;
+    public static double SPEED_POS_PER_SEC = 1;
 
     private NextServo left;
     private NextServo right;

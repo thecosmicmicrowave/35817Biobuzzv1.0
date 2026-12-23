@@ -9,6 +9,7 @@ import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import org.firstinspires.ftc.teamcode.autos.StepMarks;
 import org.firstinspires.ftc.teamcode.commands.FloorCommands;
 import org.firstinspires.ftc.teamcode.field.Field;
+import org.firstinspires.ftc.teamcode.field.FieldObstacles;
 import org.firstinspires.ftc.teamcode.sim.FloorPickupSim;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.horizon36596.simloop.opmode.OpModePhase;
@@ -46,6 +47,7 @@ public class FloorPickupSimTest {
     private static final double TURN_DONE_DEG = 10;
 
     private double[] savedFrame;
+    private double[] savedObstacles;
 
     @Before
     public void setUp() {
@@ -54,6 +56,7 @@ public class FloorPickupSimTest {
         Field.FRAME_MAX_X = 91.5 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MIN_Y = 47.3 - (144 - Field.SIZE_IN) / 2;
         Field.FRAME_MAX_Y = 96.7 - (144 - Field.SIZE_IN) / 2;
+        savedObstacles = FieldObstacles.openFloor(); // open floor; obstacle tests put the real ones back
     }
 
     @After
@@ -62,6 +65,7 @@ public class FloorPickupSimTest {
         Field.FRAME_MAX_X = savedFrame[1];
         Field.FRAME_MIN_Y = savedFrame[2];
         Field.FRAME_MAX_Y = savedFrame[3];
+        FieldObstacles.restore(savedObstacles);
         // A practice-mode sim leaves it on: never into the next test.
         BallPicker.practice = false;
     }

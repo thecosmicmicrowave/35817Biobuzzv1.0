@@ -8,6 +8,8 @@ import com.pedropathing.ivy.commands.Commands;
 import org.firstinspires.ftc.teamcode.vision.HiveState;
 import org.firstinspires.ftc.teamcode.vision.HiveWatcher;
 
+import java.util.function.BooleanSupplier;
+
 /** Auto commands that check the hive. Tipped = B up (A starts up); UNKNOWN counts as not tipped. */
 public final class TipCommands {
 
@@ -34,13 +36,18 @@ public final class TipCommands {
     }
 
     /**
-     * Waits up to timeoutMs for the hive to read want, leaving as soon as it does, then runs then (it reads want) or
-     * otherwise (timed out; UNKNOWN never counts as want).
+     * Waits up to timeoutMs for the hive to read want from a decision made AFTER this wait started (a state remembered
+     * from earlier in the auto never counts), leaving as soon as it does, then runs then (it does) or otherwise (timed
+     * out; UNKNOWN never counts as want). Watchers that do not count decisions (decisionCount -1) are always fresh.
      */
     public static Command waitForStateThen(HiveWatcher hive, HiveState want, double timeoutMs, Command then,
                                            Command otherwise) {
+        final long[] start = {0};
+        BooleanSupplier freshWant = () -> hive.state() == want
+                && (hive.decisionCount() < 0 || hive.decisionCount() > start[0]);
         return sequential(
-                Commands.waitUntil(() -> hive.state() == want).raceWith(Commands.waitMs(timeoutMs)),
-                Commands.conditional(() -> hive.state() == want, then, otherwise));
+                Commands.instant(() -> start[0] = hive.decisionCount()),
+                Commands.waitUntil(() -> freshWant.getAsBoolean()).raceWith(Commands.waitMs(timeoutMs)),
+                Commands.conditional(() -> freshWant.getAsBoolean(), then, otherwise));
     }
 }

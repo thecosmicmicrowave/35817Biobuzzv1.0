@@ -2,6 +2,8 @@ package org.firstinspires.ftc.teamcode.commands;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -13,7 +15,9 @@ import com.pedropathing.paths.CompoundPath;
 import com.pedropathing.paths.Path;
 import com.pedropathing.paths.Piecewise;
 
+import org.firstinspires.ftc.teamcode.field.FieldObstacles;
 import org.firstinspires.ftc.teamcode.field.Alliance;
+import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.vision.BallCurve;
 import org.firstinspires.ftc.teamcode.vision.BallPicker;
 import org.firstinspires.ftc.teamcode.vision.BallPlan;
@@ -24,20 +28,65 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 public class FloorCommandsTest {
 
     private static final double EPS = 1e-6;
 
+    private double[] savedObstacles;
+
     @Before
     public void setUp() {
         Scheduler.reset();
+        savedObstacles = FieldObstacles.openFloor(); // open floor: these tests are about the commands
     }
 
     @After
     public void tearDown() {
         Scheduler.reset();
+        FieldObstacles.restore(savedObstacles);
+    }
+
+    @Test
+    public void aBallUnderTheHiveIsTakenAfterADetourRoundTheRail() {
+        FieldObstacles.useDefaults();
+        Pose start = new Pose(114.4942, 21.764, Math.PI);
+        List<FloorBall> seen = Collections.singletonList(new FloorBall(84, 60));
+        List<FloorBall> none = Collections.emptyList();
+        BallPlan direct = BallPicker.plan(start, seen, none, Alliance.BLUE, 4);
+        assertTrue("no direct plan", direct.isEmpty());
+        FloorCommands.Detour detour = FloorCommands.detour(start, seen, none, Alliance.BLUE, 4, direct);
+        assertNotNull("a detour", detour);
+        assertEquals(1, detour.plan.covered().size());
+        // The turn at the start is clear; the legs (at the detour heading) stay off the rails, flowers and walls.
+        double h = detour.end.heading();
+        assertTrue(BallPicker.turnClear(start.x(), start.y(), start.heading(), h));
+        double x = start.x();
+        double y = start.y();
+        for (double[] p : detour.legs) {
+            for (int s = 0; s <= 200; s++) {
+                double t = s / 200.0;
+                double px = x + (p[0] - x) * t;
+                double py = y + (p[1] - y) * t;
+                assertTrue(Field.insideWalls(px, py, h, 0));
+                assertTrue(Field.clearOfObstacles(px, py, h));
+            }
+            x = p[0];
+            y = p[1];
+        }
+    }
+
+    @Test
+    public void noDetourWhenThePlanFromHereTakesEveryBall() {
+        FieldObstacles.useDefaults();
+        Pose start = new Pose(114.4942, 21.764, Math.PI);
+        List<FloorBall> seen = Collections.singletonList(new FloorBall(100, 22));
+        List<FloorBall> none = Collections.emptyList();
+        BallPlan direct = BallPicker.plan(start, seen, none, Alliance.BLUE, 4);
+        assertEquals(1, direct.covered().size());
+        assertNull(FloorCommands.detour(start, seen, none, Alliance.BLUE, 4, direct));
     }
 
     @Test
@@ -148,7 +197,8 @@ public class FloorCommandsTest {
 
     @Test
     public void scanAndSettleDefaults() {
-        assertEquals(30, FloorCommands.SCAN_DEG, 1e-9);
+        assertEquals(25, FloorCommands.SCAN_LEFT_DEG, 1e-9);
+        assertEquals(45, FloorCommands.SCAN_RIGHT_DEG, 1e-9);
         assertEquals(5, FloorCommands.STOP_TURN_DEG_S, 1e-9);
         assertEquals(500, FloorCommands.REPLAN_MIN_MS, 1e-9);
         assertEquals(2, FloorCommands.MAX_REPLANS);
@@ -195,5 +245,22 @@ public class FloorCommandsTest {
     @Test
     public void planWithNoBallsIsEmpty() {
         assertTrue(FloorCommands.plan(new Pose(110, 30, 0), new FakeBallFinder(), Alliance.BLUE, 4).isEmpty());
+    }
+
+    @Test
+    public void aPlanRecordsTheNectarAndThatItKeptBallsOut() {
+        Pose start = new Pose(110, 30, Math.PI / 2);
+        FloorBall pollen = new FloorBall(110, 56);
+        FloorBall other = new FloorBall(126, 70);
+        // Right beside the first pollen: it cannot be taken without coming too close.
+        List<FloorBall> nectar = Arrays.asList(new FloorBall(113.4, 56));
+        FloorCommands.plan(start, Arrays.asList(pollen, other), nectar, 1, Alliance.BLUE, 4);
+        assertEquals(1, FloorCommands.lastNectar().size());
+        assertEquals(BallPicker.WHY_NECTAR, FloorCommands.lastReasons().get(0));
+        assertTrue(FloorCommands.lastNectarNote(), FloorCommands.lastNectarNote().startsWith("1 nectar seen: it keeps"));
+        FloorCommands.plan(start, Arrays.asList(pollen, other), java.util.Collections.<FloorBall>emptyList(), 1,
+                Alliance.BLUE, 4);
+        assertTrue(FloorCommands.lastNectar().isEmpty());
+        assertEquals("", FloorCommands.lastNectarNote());
     }
 }

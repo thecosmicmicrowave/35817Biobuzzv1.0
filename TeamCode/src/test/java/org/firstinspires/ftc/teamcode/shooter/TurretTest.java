@@ -53,13 +53,14 @@ public class TurretTest {
     public void setCalibrationMovesTheMapping() {
         double center = Turret.centerPosition();
         double degPerPosition = Turret.DEG_PER_POSITION;
+        double leftDegPerPosition = Turret.LEFT_DEG_PER_POSITION;
         try {
             Turret.setCalibration(0.6, -350.0);
             assertEquals(0.6, Turret.centerPosition(), EPS);
             assertEquals(0.6, Turret.positionAt(180), EPS);
             assertEquals(145.0, Turret.degreesAt(0.7), EPS);
         } finally {
-            Turret.setCalibration(center, degPerPosition);
+            Turret.setCalibration(center, leftDegPerPosition, degPerPosition);
         }
     }
 
@@ -67,6 +68,7 @@ public class TurretTest {
     public void middleOfTravelFacesTheBack() {
         double center = Turret.centerPosition();
         double degPerPosition = Turret.DEG_PER_POSITION;
+        double leftDegPerPosition = Turret.LEFT_DEG_PER_POSITION;
         try {
             Turret.setCalibration(0.5, 403.0);
             assertEquals(180.0, Turret.degreesAt(0.5), EPS);
@@ -74,7 +76,25 @@ public class TurretTest {
             assertEquals(0.5 - 180.0 / 403.0, Turret.positionAt(0), EPS);
             assertTrue(Turret.degreesAt(0) < 0 && Turret.degreesAt(1) > 360);
         } finally {
-            Turret.setCalibration(center, degPerPosition);
+            Turret.setCalibration(center, leftDegPerPosition, degPerPosition);
+        }
+    }
+
+    @Test
+    public void eachHalfOfTravelUsesItsOwnScale() {
+        double center = Turret.centerPosition();
+        double degPerPosition = Turret.DEG_PER_POSITION;
+        double leftDegPerPosition = Turret.LEFT_DEG_PER_POSITION;
+        try {
+            Turret.setCalibration(0.5, -360.0, -450.0);
+            assertEquals(180.0, Turret.degreesAt(0.5), EPS);
+            assertEquals(90.0, Turret.degreesAt(0.75), EPS);
+            assertEquals(270.0, Turret.degreesAt(0.3), EPS);
+            assertEquals(0.75, Turret.positionAt(90), EPS);
+            assertEquals(0.3, Turret.positionAt(270), EPS);
+            assertEquals(0.5, Turret.positionAt(180), EPS);
+        } finally {
+            Turret.setCalibration(center, leftDegPerPosition, degPerPosition);
         }
     }
 
@@ -96,5 +116,13 @@ public class TurretTest {
     @Test
     public void onTargetIsFalseForNaN() {
         assertFalse(Turret.onTarget(Double.NaN, 0, 2.0));
+    }
+
+    @Test
+    public void smallAimChangesDoNotMoveTheServos() {
+        assertEquals(90.0, Turret.deadbanded(90.5, 90.0, 0.75), 1e-9);
+        assertEquals(90.0, Turret.deadbanded(89.3, 90.0, 0.75), 1e-9);
+        assertEquals(91.0, Turret.deadbanded(91.0, 90.0, 0.75), 1e-9);
+        assertEquals(88.0, Turret.deadbanded(88.0, 90.0, 0.75), 1e-9);
     }
 }

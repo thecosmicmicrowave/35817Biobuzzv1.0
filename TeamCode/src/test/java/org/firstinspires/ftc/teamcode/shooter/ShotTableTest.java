@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode.shooter;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -20,6 +21,7 @@ public class ShotTableTest {
     private double[] savedFlightValues;
 
     private double[] savedCells;
+    private boolean savedQuartic;
 
     @Before
     public void setUp() {
@@ -35,6 +37,8 @@ public class ShotTableTest {
             savedFlightKeys[i] = ShotTable.FLIGHT_S.keyAt(i);
             savedFlightValues[i] = ShotTable.FLIGHT_S.valueAt(i);
         }
+        savedQuartic = ShotTable.QUARTIC_FIT;
+        ShotTable.QUARTIC_FIT = false; // tests below check RPM_FIT_DEGREE / HOOD_FIT_DEGREE on their own
         ShotTable.RPM_SCALE = 1.0;
         ShotTable.LAUNCH_HEIGHT_IN = 12.5;
         ShotTable.CELL_HEIGHT_IN = 59.5;
@@ -47,12 +51,44 @@ public class ShotTableTest {
         Field.BLUE_CELL_A_Y = savedCells[1];
         Field.BLUE_CELL_B_X_OFFSET = savedCells[2];
         Field.BLUE_CELL_B_Y_OFFSET = savedCells[3];
+        ShotTable.QUARTIC_FIT = savedQuartic;
         ShotTable.RPM_SCALE = savedRpmScale;
         ShotTable.LAUNCH_HEIGHT_IN = savedLaunchHeight;
         ShotTable.CELL_HEIGHT_IN = savedCellHeight;
         ShotTable.FLIGHT_S.clear();
         for (int i = 0; i < savedFlightKeys.length; i++) {
             ShotTable.FLIGHT_S.put(savedFlightKeys[i], savedFlightValues[i]);
+        }
+    }
+
+    @Test
+    public void quarticFitIsOnByDefaultAndSwitchesBothCurves() {
+        assertTrue(savedQuartic); // the default, before setUp turned it off
+        int savedRpmDegree = ShotTable.RPM_FIT_DEGREE;
+        int savedHoodDegree = ShotTable.HOOD_FIT_DEGREE;
+        try {
+            ShotTable.RPM_FIT_DEGREE = 0;
+            ShotTable.HOOD_FIT_DEGREE = 0;
+            ShotTable.QUARTIC_FIT = false;
+            assertNull(ShotTable.rpmFit());
+            assertNull(ShotTable.hoodFit());
+
+            ShotTable.QUARTIC_FIT = true;
+            assertEquals(4, ShotTable.rpmDegree());
+            assertEquals(4, ShotTable.hoodDegree());
+            assertNotNull(ShotTable.rpmFit());
+            assertNotNull(ShotTable.hoodFit());
+            double d = 47.5;
+            assertEquals(ShotTable.rpmFit().get(d), ShotTable.rpm(d), 1e-9);
+            assertEquals(ShotTable.hoodFit().get(d), ShotTable.hood(d), 1e-9);
+
+            ShotTable.QUARTIC_FIT = false;
+            assertNull(ShotTable.rpmFit());
+            assertEquals(ShotTable.rpmTable().get(d), ShotTable.rpm(d), 1e-9);
+        } finally {
+            ShotTable.QUARTIC_FIT = true;
+            ShotTable.RPM_FIT_DEGREE = savedRpmDegree;
+            ShotTable.HOOD_FIT_DEGREE = savedHoodDegree;
         }
     }
 

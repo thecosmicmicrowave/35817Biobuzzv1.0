@@ -38,6 +38,11 @@ public final class SimMotor extends DcMotorImplEx implements FakeDevice {
         return hub.power;
     }
 
+    /** What the hub's encoder port reports, raw counts per second (before the SDK applies the motor direction). */
+    public void setEncoderVelocity(double countsPerSecond) {
+        hub.velocity = countsPerSecond;
+    }
+
     public DcMotor.ZeroPowerBehavior hubZeroPowerBehavior() {
         return hub.zeroPowerBehavior;
     }
@@ -65,6 +70,7 @@ public final class SimMotor extends DcMotorImplEx implements FakeDevice {
         /** Floating, as the SDK leaves every hub motor before an OpMode (LynxDcMotorController.floatHardware). */
         private DcMotor.ZeroPowerBehavior zeroPowerBehavior = DcMotor.ZeroPowerBehavior.FLOAT;
         private boolean enabled = true;
+        private double velocity = 0;
 
         private static UnsupportedOperationException notSimulated(String method) {
             return new UnsupportedOperationException("SimMotor hub: " + method + " is not simulated");
@@ -205,7 +211,7 @@ public final class SimMotor extends DcMotorImplEx implements FakeDevice {
 
         @Override
         public double getMotorVelocity(int motor) {
-            throw notSimulated("getMotorVelocity");
+            return velocity;
         }
 
         @Override

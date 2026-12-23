@@ -44,9 +44,12 @@ public final class BiobuzzSim {
     public static final double PEDRO_OFFSET_IN = 72;
     public static final double FIELD_HALF_IN = 72;
 
-    /** Pedro's drive slots [FL, FR, BL, BR] (pedro/Constants.drivetrainConfig): "rf" is the front-LEFT wheel (Trap 2). */
-    public static final String[] DRIVE_MOTORS = {"rf", "lf", "rr", "lr"};
-    /** How each is bolted in, [FL, FR, BL, BR]: cancels the code's REVERSE on rf and rr, so forward drives forward. */
+    /** Pedro's drive slots [FL, FR, BL, BR] (pedro/Constants.drivetrainConfig). Must match the names there. */
+    public static final String[] DRIVE_MOTORS = {"lf", "rf", "lr", "rr"};
+    /**
+     * How each is bolted in, [FL, FR, BL, BR]: cancels the code's REVERSE on the front-left and back-left wheels
+     * (pedro/Constants), so forward drives forward. Keep in step with the Constants directions.
+     */
     private static final double[] DRIVE_MOUNTING_SIGNS = {-1, 1, -1, 1};
     public static final String OCTOQUAD = "octoquad";
     public static final String VOLTAGE_SENSOR = "Control Hub";
@@ -81,9 +84,9 @@ public final class BiobuzzSim {
     static final double DRIVE_TICKS_PER_REV = 384.5;
     static final double TICKS_PER_INCH = DRIVE_TICKS_PER_REV / (Math.PI * WHEEL_DIAMETER_IN);
 
-    /** PLACEHOLDER: positive hub power on "flywheel" spins the wheel forward (Flywheel.MOTOR_1_REVERSED = false). */
+    /** Robot: positive hub power on "flywheel" spins the shooting way (Flywheel.MOTOR_1_REVERSED = false). */
     static final double FLYWHEEL_MOTOR_SIGN = 1;
-    /** PLACEHOLDER: its encoder counts down while the wheel spins forward (what Flywheel.ENCODER_REVERSED = true expects). */
+    /** Robot: motor 1's hub encoder counts down while the wheel spins the shooting way (Flywheel.ENCODER_REVERSED = true). */
     static final double FLYWHEEL_ENCODER_SIGN = -1;
     /** PLACEHOLDER: a full battery, no sag. */
     static final double BATTERY_VOLTS = 12.0;
@@ -146,8 +149,7 @@ public final class BiobuzzSim {
         pushPose(turnRate);
 
         flywheelModel.step(FLYWHEEL_MOTOR_SIGN * flywheel.hubPower(), battery.getVoltage(), dt);
-        octoQuad.setEncoderVelocity(Flywheel.OCTOQUAD_PORT,
-                FLYWHEEL_ENCODER_SIGN * flywheelModel.rpm() / 60.0 * Flywheel.COUNTS_PER_REV);
+        flywheel.setEncoderVelocity(FLYWHEEL_ENCODER_SIGN * flywheelModel.rpm() / 60.0 * Flywheel.COUNTS_PER_REV);
     }
 
     private void pushPose(double turnRate) {

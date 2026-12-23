@@ -22,6 +22,24 @@ public class SharedOctoQuadLocalizer implements Localizer {
     /** Pause between status reads while waiting. */
     private static final long STATUS_POLL_MS = 10;
 
+    /** No good read for this long, ms = lost (LimitedMecanum stops path driving until reads come back). */
+    public static double LOST_MS = 100;
+
+    /**
+     * A good read this far from the last good pose, in, plus MAX_SPEED_IN_PER_S x the time between them, is taken as an
+     * OctoQuad that restarted (its pose back at the origin), not a real move.
+     */
+    public static double MAX_JUMP_IN = 12;
+
+    /** Fastest the robot can really move, in/s, for the jump check. */
+    public static double MAX_SPEED_IN_PER_S = 100;
+
+    /**
+     * The jump check counts at most this long, s, of travel since the last good read: once lost the drive is stopped,
+     * so a long outage must not make an origin pose look like a real move.
+     */
+    public static double MAX_JUMP_WINDOW_S = 0.3;
+
     private final LocalizerDataBlock localizer = new LocalizerDataBlock();
     private final EncoderDataBlock encoders = new EncoderDataBlock();
     public final OctoQuad octoQuad;
@@ -37,28 +55,41 @@ public class SharedOctoQuadLocalizer implements Localizer {
     private LocalizerStatus lastStatus = LocalizerStatus.INVALID;
     private long lastReadTimeNanos = 0;
 
+    // Recovery after the OctoQuad restarts: what INIT set, the last good pose and when it was read.
+    private final int xPort;
+    private final int yPort;
+    private final OctoQuad.EncoderDirection xDirection;
+    private final OctoQuad.EncoderDirection yDirection;
+    private final float ticksPerMM;
+    private final float tcpOffsetXmm;
+    private final float tcpOffsetYmm;
+    private final float headingScalar;
+    private final int velocityIntervalMs;
+    private final OctoQuad.I2cRecoveryMode recoveryMode;
+    private Pose lastGoodPose;
+    private long lastGoodNanos = 0;
+    private boolean sawNotRunning = false;
+    private boolean restartSent = false;
+    private long recoveries = 0;
+
     public SharedOctoQuadLocalizer(HardwareMap hardwareMap, OctoQuadConfig config) {
         octoQuad = hardwareMap.get(OctoQuad.class, config.name.get());
 
         globalDistanceUnit = config.globalDistanceUnit.get();
 
-        octoQuad.setSingleEncoderDirection(config.xPodPort.get(), config.xPodDirection.get());
-        octoQuad.setSingleEncoderDirection(config.yPodPort.get(), config.yPodDirection.get());
-
+        xPort = config.xPodPort.get();
+        yPort = config.yPodPort.get();
+        xDirection = config.xPodDirection.get();
+        yDirection = config.yPodDirection.get();
         double mmPerUnit = config.encoderResolutionUnit.get().toMm(1.0);
-        float ticksPerMM = (float) (config.ticksPerUnit.get() / mmPerUnit);
+        ticksPerMM = (float) (config.ticksPerUnit.get() / mmPerUnit);
+        tcpOffsetXmm = (float) -config.offsetUnits.get().toMm(config.yPodOffset.get());
+        tcpOffsetYmm = (float) -config.offsetUnits.get().toMm(config.xPodOffset.get());
+        headingScalar = config.headingScalar.get().floatValue();
+        velocityIntervalMs = config.localizerVelocityIntervalMS.get();
+        recoveryMode = config.i2cRecoveryMode.get();
 
-        octoQuad.setAllLocalizerParameters(
-                config.xPodPort.get(),
-                config.yPodPort.get(),
-                ticksPerMM,
-                ticksPerMM,
-                (float) -config.offsetUnits.get().toMm(config.yPodOffset.get()),
-                (float) -config.offsetUnits.get().toMm(config.xPodOffset.get()),
-                config.headingScalar.get().floatValue(),
-                config.localizerVelocityIntervalMS.get()
-        );
-        octoQuad.setI2cRecoveryMode(config.i2cRecoveryMode.get());
+        applyParameters();
 
         reset();
 
@@ -91,6 +122,15 @@ public class SharedOctoQuadLocalizer implements Localizer {
                 return;
             }
         }
+    }
+
+    /** Ports, directions, scale, offsets and I2C recovery mode, as INIT sets them (and again after a restart). */
+    private void applyParameters() {
+        octoQuad.setSingleEncoderDirection(xPort, xDirection);
+        octoQuad.setSingleEncoderDirection(yPort, yDirection);
+        octoQuad.setAllLocalizerParameters(xPort, yPort, ticksPerMM, ticksPerMM, tcpOffsetXmm, tcpOffsetYmm,
+                headingScalar, velocityIntervalMs);
+        octoQuad.setI2cRecoveryMode(recoveryMode);
     }
 
     private static String notRunningHint(LocalizerStatus status, String name) {
@@ -132,6 +172,17 @@ public class SharedOctoQuadLocalizer implements Localizer {
             consecutiveBadReads = 0;
         }
 
+        // A clean read that says not RUNNING = the OctoQuad restarted (power or cable blip) and is calibrating again.
+        if (localizer.crcOk && lastStatus != LocalizerStatus.RUNNING) {
+            sawNotRunning = true;
+            // Fresh from power-on its localizer does not start by itself: settings back, then reset (the IMU
+            // calibrates; the drive is stopped meanwhile because no good reads come).
+            if (lastStatus == LocalizerStatus.NOT_INITIALIZED && !restartSent) {
+                restartSent = true;
+                applyParameters();
+                octoQuad.resetLocalizerAndCalibrateIMU();
+            }
+        }
         if (!locValid) {
             return;
         }
@@ -142,6 +193,21 @@ public class SharedOctoQuadLocalizer implements Localizer {
                 localizer.heading_rad
         );
 
+        // Back after a restart: its pose starts again from the origin and its INIT settings may be gone. Put the
+        // settings and the last good pose back, and keep the old pose until a read from there comes in.
+        restartSent = false;
+        if (lastGoodPose != null && (sawNotRunning || jumped(pose, lastReadTimeNanos))) {
+            sawNotRunning = false;
+            recoveries++;
+            applyParameters();
+            octoQuad.setLocalizerPose((int) globalDistanceUnit.toMm(lastGoodPose.x()),
+                    (int) globalDistanceUnit.toMm(lastGoodPose.y()), (float) lastGoodPose.heading());
+            return;
+        }
+        sawNotRunning = false;
+        lastGoodPose = pose;
+        lastGoodNanos = lastReadTimeNanos;
+
         Velocity velocity = new Velocity(
                 globalDistanceUnit.fromMm(localizer.velX_mmS),
                 globalDistanceUnit.fromMm(localizer.velY_mmS),
@@ -149,6 +215,23 @@ public class SharedOctoQuadLocalizer implements Localizer {
         );
 
         motionState = MotionState.ofVelocity(pose, velocity);
+    }
+
+    /** True if pose is farther from the last good pose than the robot could have moved since it was read. */
+    private boolean jumped(Pose pose, long nowNanos) {
+        double seconds = Math.min((nowNanos - lastGoodNanos) / 1e9, MAX_JUMP_WINDOW_S);
+        double distance = Math.hypot(pose.x() - lastGoodPose.x(), pose.y() - lastGoodPose.y());
+        return distance > MAX_JUMP_IN + MAX_SPEED_IN_PER_S * seconds;
+    }
+
+    /** No good read for LOST_MS: the pose is stale, so path driving must stop. */
+    public boolean lost() {
+        return lastGoodNanos == 0 || (System.nanoTime() - lastGoodNanos) / 1e6 > LOST_MS;
+    }
+
+    /** Times the OctoQuad came back after a restart and was given its settings and the last good pose again. */
+    public long recoveries() {
+        return recoveries;
     }
 
     /** Localizer data from last update(). */
@@ -192,6 +275,11 @@ public class SharedOctoQuadLocalizer implements Localizer {
     @Override
     public void setPose(Pose pose) {
         octoQuad.setLocalizerPose((int) globalDistanceUnit.toMm(pose.x()), (int) globalDistanceUnit.toMm(pose.y()), (float) pose.heading());
+        // A pose set on purpose is the new good pose (the next read near it is not a jump).
+        lastGoodPose = pose;
+        if (lastGoodNanos != 0) {
+            lastGoodNanos = System.nanoTime();
+        }
 
         if (motionState != null) {
             motionState = motionState.withPose(pose);

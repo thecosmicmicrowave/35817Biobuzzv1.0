@@ -13,8 +13,8 @@ import java.util.List;
 
 /**
  * The look-around before a floor pickup: the balls seen so far (field inches, each look taken from the robot's pose
- * at that look) and which scan turn comes next. Turns in place at the start position: first FloorCommands.SCAN_DEG
- * left of the start heading, then the same right, skipping a side whose in-place turn would sweep the footprint into
+ * at that look) and which scan turn comes next. Turns in place at the start position: first FloorCommands.SCAN_LEFT_DEG
+ * left of the start heading, then FloorCommands.SCAN_RIGHT_DEG right, skipping a side whose in-place turn would sweep the footprint into
  * a wall or the hive frame (BallPicker.turnClear), and stopping as soon as maxBalls balls on our half have been seen.
  * <p>
  * The camera views of neighbouring looks overlap, so a ball from a later look within FloorCommands.SCAN_MERGE_IN of
@@ -152,15 +152,20 @@ final class FloorScan {
 
     /** next() with "enough" counted over these balls (the pickup's continuous watch) instead of this scan's looks. */
     double next(Alliance alliance, int maxBalls, List<FloorBall> seen) {
+        return next(alliance, maxBalls, seen, Collections.<FloorBall>emptyList());
+    }
+
+    /** next(), also skipping a side whose turn would bring the footprint too close to a nectar (BallPicker). */
+    double next(Alliance alliance, int maxBalls, List<FloorBall> seen, List<FloorBall> nectar) {
         while (side != DONE) {
             if (enough(alliance, maxBalls, seen)) {
                 side = DONE;
                 break;
             }
-            double sign = side == LEFT ? 1 : -1;
+            double turn = side == LEFT ? FloorCommands.SCAN_LEFT_DEG : -FloorCommands.SCAN_RIGHT_DEG;
             side++;
-            double target = home.heading() + sign * Math.toRadians(FloorCommands.SCAN_DEG);
-            if (BallPicker.turnClear(home.x(), home.y(), heading, target)) {
+            double target = home.heading() + Math.toRadians(turn);
+            if (BallPicker.turnClear(home.x(), home.y(), heading, target, nectar)) {
                 heading = target;
                 turned = true;
                 sides++;

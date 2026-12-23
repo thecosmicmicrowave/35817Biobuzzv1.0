@@ -13,9 +13,11 @@ import org.firstinspires.ftc.teamcode.field.Field;
 import org.firstinspires.ftc.teamcode.field.HiveCell;
 import org.firstinspires.ftc.teamcode.input.DriverInput;
 import org.firstinspires.ftc.teamcode.shooter.ShotSolution;
+import org.firstinspires.ftc.teamcode.shooter.ShotTable;
 import org.firstinspires.ftc.teamcode.util.FieldDrawing;
 import org.firstinspires.ftc.teamcode.util.MathUtil;
 import org.firstinspires.ftc.teamcode.util.RobotTelemetry;
+import org.firstinspires.ftc.teamcode.vision.LimelightBallFinder;
 
 import org.firstinspires.ftc.teamcode.pedro.SharedOctoQuadLocalizer;
 
@@ -47,6 +49,10 @@ public class MainTeleOp extends NextOpMode {
             robot.setCell(HiveCell.A);
         }
         robot.initFollower(hardwareMap, robot.handoffPose());
+        LimelightBallFinder.idle(hardwareMap); // teleop never reads it: lightest pipeline
+        // RPM and hood interpolate straight lines between the shot points (regression tried 2026-12-06, reverted).
+        ShotTable.RPM_FIT_DEGREE = 0;
+        ShotTable.HOOD_FIT_DEGREE = 0;
 
         driver = new CommandGamepad(gamepad1);
         operator = new CommandGamepad(gamepad2);
@@ -60,10 +66,21 @@ public class MainTeleOp extends NextOpMode {
         operator.dpadUp().onTrue(Commands.instant(() -> robot.resetPoseToSlot(3)));
         operator.dpadDown().onTrue(Commands.instant(() -> robot.resetPoseToSlot(4)));
         operator.x().onTrue(Commands.instant(() -> robot.resetPoseToSlot(5)));
+        // Blue x 103.94 facing 0; red mirrored (x 141.5 - that, facing 180). y kept.
+        operator.a().onTrue(Commands.instant(() -> {
+            Pose blue = new Pose(103.93671706841916, 0, 0);
+            Pose reset = Field.forAlliance(robot.alliance(), blue);
+            robot.resetXAndHeading(reset.x(), reset.heading());
+        }));
+        // Front bumper flush on the left / right wall (drivers' view): y and heading reset, x kept.
+        operator.leftBumper().onTrue(Commands.instant(() -> robot.resetOnWall(true)));
+        operator.rightBumper().onTrue(Commands.instant(() -> robot.resetOnWall(false)));
+        // Shot curve: straight lines between tuned points (default) or the quartic fit. Same switch as Panels.
+        operator.y().onTrue(Commands.instant(() -> ShotTable.QUARTIC_FIT = !ShotTable.QUARTIC_FIT));
 
         driver.rightTrigger().isOver(0.5).whileTrue(ShootCommands.whileHeld(robot));
-        driver.leftBumper().whileTrue(robot.intake.intake());
-        driver.rightBumper().whileTrue(robot.intake.eject());
+        driver.leftBumper().whileTrue(robot.intake.intakeManual());
+        driver.rightBumper().whileTrue(robot.intake.ejectPulses());
         driver.a().onTrue(Commands.instant(robot.flower::toggle));
         driver.x().onTrue(Commands.instant(robot.flywheel::toggleArmed));
 
@@ -130,6 +147,9 @@ public class MainTeleOp extends NextOpMode {
         drive();
         robot.pickCellBySide();
         pushTelemetry();
+        // Every loop to FIRST/odometry-latest.csv (flywheel RPM / target / power, battery, feed power, pose, speed);
+        // note = shot distance, in. For flywheel recovery tuning.
+        robot.odoLog().log(robot, "tele", String.format(java.util.Locale.US, "%.1f", robot.shot().distanceIn));
     }
 
     private void drive() {
@@ -153,6 +173,7 @@ public class MainTeleOp extends NextOpMode {
         tele.add("alliance / cell", robot.alliance() + " / " + robot.cell());
         tele.add("pose", formatPose(pose));
         tele.add("ready", robot.readyToShoot());
+        tele.add("shot curve", ShotTable.QUARTIC_FIT ? "QUARTIC (gp2 Y)" : "lines (gp2 Y)");
         tele.detail("at speed / turret settled / hood settled", robot.flywheel.atSpeed() + " / "
                 + robot.turret.settled() + " / " + robot.hood.settled());
         tele.add("flywheel", String.format("%s  %.0f / %.0f RPM",
@@ -162,7 +183,7 @@ public class MainTeleOp extends NextOpMode {
                 robot.turret.commandedDeg(), robot.turret.estimatedDeg(), robot.turret.trimDeg()));
         tele.detail("hood", String.format("%.3f  trim %.3f", robot.hood.commanded(), robot.hood.trim()));
         tele.detail("velocity x / y (in/s)", String.format("%.1f / %.1f", velocity.vx, velocity.vy));
-        tele.detail("release speed (in/s)", String.format("%.1f", shot.releaseSpeed));
+        tele.detail("release speed (in/s)", String.format("%.1f%s", shot.releaseSpeed, shot.braking ? " braking" : ""));
         tele.detail("battery (V)", String.format("%.2f", robot.battery.volts()));
         SharedOctoQuadLocalizer localizer = robot.localizer();
         if (localizer != null) {    
@@ -177,8 +198,35 @@ public class MainTeleOp extends NextOpMode {
         tele.detail("OctoQuad bad reads", robot.flywheel.badReads());
         tele.detail("flower", robot.flower.isDeployed() ? "deployed" : "stowed");
         tele.detail("restart slot", robot.restartSlot() + " " + Field.RESTART_SLOT_NAMES[robot.restartSlot()]);
+        drawTargets();
         FieldDrawing.robot(pose);
         tele.endFrame();
+    }
+
+    private static final String FRAME_COLOR = "#9E9E9E";
+    private static final String BLUE_CELL_COLOR = "#2196F3";
+    private static final String RED_CELL_COLOR = "#F44336";
+    private static final String AIM_COLOR = "#FFEB3B";
+
+    /**
+     * Panels field: the hive outline (overhead), the floor obstacles with their border, a box on every cell where the code thinks it is (the aimed one bigger, yellow), and a
+     * line from the release point to the aim point, with a dot on the point it aims at.
+     */
+    private void drawTargets() {
+        FieldDrawing.rect(Field.FRAME_MIN_X, Field.FRAME_MIN_Y, Field.FRAME_MAX_X, Field.FRAME_MAX_Y, FRAME_COLOR);
+        FieldDrawing.obstacles();
+        for (Alliance alliance : Alliance.values()) {
+            for (HiveCell cell : HiveCell.values()) {
+                boolean aimed = alliance == robot.alliance() && cell == robot.cell();
+                String color = aimed ? AIM_COLOR : alliance == Alliance.BLUE ? BLUE_CELL_COLOR : RED_CELL_COLOR;
+                FieldDrawing.box(Field.cellX(alliance, cell), Field.cellY(alliance, cell), aimed ? 3 : 2, color);
+            }
+        }
+        ShotSolution shot = robot.shot();
+        if (shot != null) {
+            FieldDrawing.line(shot.releaseX, shot.releaseY, shot.aimX, shot.aimY, AIM_COLOR);
+            FieldDrawing.circle(shot.aimX, shot.aimY, 1.5, AIM_COLOR);
+        }
     }
 
     private static String formatPose(Pose pose) {

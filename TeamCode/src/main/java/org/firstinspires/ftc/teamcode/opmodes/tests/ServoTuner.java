@@ -24,7 +24,7 @@ import dev.nextftc.robot.triggers.CommandGamepad;
  *   dpad left/right = jog the selected servo (hold LB = coarse)
  *   RB = flower servos (left only / right only / both)
  *   flower  A = mark deployed  B = mark stowed
- *   hood    A = mark min       B = mark max       X = mark stow
+ *   hood    A = mark min (stowed)  B = mark max (deployed)       X = mark stow
  * Then copy the printed lines into FlowerArm.java and Hood.java.
  */
 @NextTeleop(name = "Servo Tuner", group = "test")
@@ -39,7 +39,7 @@ public class ServoTuner extends NextOpMode {
     private static final int FLOWER = 0;
     private static final int HOOD = 1;
     private static final String[] SERVOS = {"flower", "hood"};
-    private static final String[] MARKS = {"A = deployed, B = stowed", "A = min, B = max, X = stow"};
+    private static final String[] MARKS = {"A = deployed, B = stowed", "A = min (stowed), B = max (deployed), X = stow"};
     private static final String[] FLOWER_CHOICES = {"left only", "right only", "both"};
 
     private final Robot robot;
@@ -155,8 +155,8 @@ public class ServoTuner extends NextOpMode {
     }
 
     /**
-     * Hood clamps every position to [MIN_POSITION, MAX_POSITION], so once both limits are marked MIN is the smaller
-     * mark and MAX the larger. A single mark prints under its own name (min/max with the unmarked NaN would hide it).
+     * MIN is the stowed end and MAX the fully deployed end, printed as marked: either may be the larger number (Hood
+     * clamps to the travel between them).
      * The marks are compared as printed (4 decimals), so the warnings always agree with the paste lines.
      */
     private void pasteHood() {
@@ -166,16 +166,14 @@ public class ServoTuner extends NextOpMode {
         boolean bothLimits = !Double.isNaN(min) && !Double.isNaN(max);
         double low = bothLimits ? Math.min(min, max) : min;
         double high = bothLimits ? Math.max(min, max) : max;
-        if (bothLimits && min > max) {
-            tele.add("hood marks", "marked in reverse order: the lines below are swapped");
-        } else if (bothLimits && min == max) {
+        if (bothLimits && min == max) {
             tele.add("hood marks", "MIN equals MAX: the hood cannot move");
         }
         if (bothLimits && !Double.isNaN(stow) && (stow < low || stow > high)) {
             tele.add("hood marks", "stow is outside the limits: Hood clamps it to the nearer limit");
         }
-        paste("Hood.java", "MIN_POSITION", low);
-        paste("Hood.java", "MAX_POSITION", high);
+        paste("Hood.java", "MIN_POSITION", min);
+        paste("Hood.java", "MAX_POSITION", max);
         paste("Hood.java", "STOW_POSITION", stow);
     }
 
